@@ -2,12 +2,9 @@ import express from 'express';
 import { db } from '../db/database.js';
 import QSLIDGenerator from '../services/qslGenerator.js';
 import dayjs from 'dayjs';
+import { enqueuePrintQueueItem, printQueue, queueIdCounter } from '../services/printQueueStore.js';
 
 const router = express.Router();
-
-// 内存中的打印队列（与print.js共享）
-let printQueue = [];
-let queueIdCounter = { value: 1 }; // 使用对象以便共享引用
 
 // 添加到打印队列的辅助函数
 const addToPrintQueue = (qslId, layout, logIds, qslMessage = 'PSE') => {
@@ -20,7 +17,6 @@ const addToPrintQueue = (qslId, layout, logIds, qslMessage = 'PSE') => {
   `).all(qslId);
 
   const queueItem = {
-    id: queueIdCounter.value++,
     type: 'qsl_label',
     qsl_id: qslId,
     layout: layout,
@@ -32,9 +28,9 @@ const addToPrintQueue = (qslId, layout, logIds, qslMessage = 'PSE') => {
     created_at: new Date().toISOString()
   };
 
-  printQueue.push(queueItem);
+  const persisted = enqueuePrintQueueItem(queueItem);
   console.log(`Added QSL ${qslId} to print queue with ${logs.length} logs, layout ${layout}`);
-  return queueItem;
+  return persisted;
 };
 
 /**

@@ -41,7 +41,8 @@ QSL Manager 提供完整的 RESTful API，支持所有核心功能的程序化�
 #### 健康检查
 
 ```http
-GET /api/health
+GET /api/heartbeat
+GET /api/health (legacy alias; same response)
 ```
 
 **响应**:
@@ -530,10 +531,10 @@ GET /api/update/check
   "success": true,
   "data": {
     "repo_url": "https://github.com/BH2VSQ/QSLCard-Manager",
-    "current_version": "2.0.0",
-    "latest_version": "2.0.1",
-    "tag_name": "v2.0.1",
-    "name": "v2.0.1",
+    "current_version": "2.1.0",
+    "latest_version": "2.1.0",
+    "tag_name": "v2.1.0",
+    "name": "v2.1.0",
     "release_notes": "更新内容...",
     "published_at": "2026-10-04T00:00:00Z",
     "html_url": "https://github.com/.../releases/tag/v2.0.1",
@@ -680,3 +681,40 @@ API 版本通过 URL 路径管理：
 ---
 
 **注意**: API 文档会随着功能更新而变化，请关注版本更新说明。
+
+## Mobile offline sync
+
+`POST /api/sync` exchanges mobile mutations, incremental server changes, and queued print jobs. The request accepts `device_id`, `bootstrap`, independent `cursors.main` and `cursors.address` values, `changes[]`, and `print_jobs[]`. Each mutation includes a stable `change_id`, `entity`, `operation`, and JSON `payload`. Each print job includes a stable `client_job_id` and a print-queue payload.
+
+A first request uses `bootstrap: true` and receives a complete snapshot of QSO logs, QSL cards, card/log relationships, callsigns, addresses, the default sender, serial counters, and the persistent print queue. The snapshot includes `snapshot_meta.complete`, schema `version`, and exact per-entity `record_counts`; clients must validate these counts before marking the local cache initialized. Later requests pull coalesced changes from SQLite change journals. Each response also includes `has_more.main` and `has_more.address`; clients should continue requesting pages until both are false. Mobile changes are acknowledged only after successful application. Duplicate mutation IDs and print-job IDs are safely acknowledged without applying them twice.
+
+Supported synced entities are `logs`, `qsl_cards`, `qsl_log_link`, `callsigns`, `addresses`, `sender_default`, and `scan` (offline QSL stock scans). Offline edits include their local base snapshot when available. The server performs a three-way field merge: fields untouched by the phone retain the current server value; one-sided changes are retained; concurrent changes to the same field use the newer `updated_at` timestamp. Deletes use `deleted_at` conflict checks. The endpoint is designed for the mobile client's local SQLite queue and does not replace the existing REST routes used by the web UI.
+
+The first bootstrap reconciles the full snapshot in a single local SQLite transaction, removes stale cached rows that no longer exist on the server, and preserves rows protected by pending offline edits. The client validates every required entity and the server-advertised record counts before setting its bootstrap schema marker. An app upgraded from an older partial-cache version performs one fresh full bootstrap. Incremental cursors are independent for the main and address databases. Change-journal timestamps are returned as UTC ISO-8601 strings. Print tasks are stored in the server database and deduplicated by `client_job_id`; the phone marks a task as synchronized only after receiving its acknowledgement.
+
+
+## 跨平台数据库 `.pack` 备份接口
+
+网页端和手机端共享 `qsl-manager-pack` v2 格式，schema 为 `qsl-manager-portable-database`。`.pack` 是平台无关的逻辑数据容器，不直接复制平台专属 SQLite 文件。双方都可导出和导入同一格式的备份。
+
+共享实体为 `logs`、`qsl_cards`、`qsl_log_link`、`callsigns`、`addresses`、`sender_default`、`qsl_serial_counter` 和 `print_queue`。每个实体由 `base64-json` 数据段表示，并带有 `byte_length`、`record_count`、`sha256`。手机来源的包还包含可选 `mobile_state.pending_changes` 与 `mobile_state.sync_meta`。
+
+### 导出服务端完整快照
+
+`GET /api/backup/export`
+
+返回 `.pack` v2，来源平台为 `web`，`scope` 为 `complete`。包含全部共享业务实体和服务端当前打印队列。服务端本地的同步事件游标、已处理 change ID 等运行状态不作为跨平台数据迁移对象；导入过程中由目标服务端自己的同步机制继续维护。
+
+### 导入备份
+
+`POST /api/backup/import`
+
+使用 `multipart/form-data` 上传字段 `file`，文件扩展名必须为 `.pack`。
+
+- 导入 `source.platform=web, scope=complete` 的服务端包：校验通过后完整替换服务端业务数据、地址簿和打印队列。
+- 导入 `source.platform=mobile, scope=cache` 的手机包：将手机缓存数据合并到服务端，按 `updated_at` 和待同步修改的 `base_payload` 执行字段级冲突处理，并应用离线删除；不会删除手机没有缓存的服务端记录。只将手机端尚未确认的打印任务推入服务端队列，并以 `client_job_id` 去重。
+
+导入时会检查格式版本、实体结构、Base64、字节长度、记录数和 SHA-256。默认上传上限为 256 MiB，可通过 `QSL_PACK_MAX_BYTES` 调整。旧版 v1 网页服务端 `.pack` 仍支持在网页端导入；v1 是平台专属 SQLite 备份，不能跨平台导入。
+## 局域网发现协议
+
+服务端监听 UDP `7056`，接收 UTF-8 消息 `QSL_MANAGER_DISCOVER_V1`，响应 JSON 字段 `service`、`protocol`、`name`、`host`、`port` 和 `api_url`。该发现服务只提供实例地址信息，不暴露数据库内容。局域网广播要求手机与服务端位于可互通的广播域。Docker bridge 对广播的转发取决于宿主机网络配置，建议优先使用 host 网络；若 bridge 容器已能收到请求但无法推断宿主机 LAN 地址，可设置 `QSL_DISCOVERY_HOST` 为手机可访问的 IPv4 地址。发现端口可由 `QSL_DISCOVERY_PORT` 配置，默认 UDP `7056`；API 端口以服务端实际 `PORT` 为准，二者均需放行。

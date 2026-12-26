@@ -156,7 +156,7 @@ function parseRecord(recordStr) {
 export const generateADIF = (logs, options = {}) => {
   const {
     programId = 'QSL Manager',
-    programVersion = '2.0.0',
+    programVersion = '2.1.0',
     adifVersion = '3.1.0'
   } = options;
   

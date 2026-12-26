@@ -39,6 +39,7 @@ export async function initDatabase() {
 
   // 确保新增表/字段存在（用于已有数据库升级），并初始化序号水印
   ensureMainSchema();
+  ensureSyncSchema(mainDb, 'main');
   saveMainDatabase();
 
   // 加载或创建地址数据库
@@ -50,6 +51,9 @@ export async function initDatabase() {
     createAddressSchema();
     saveAddressDatabase();
   }
+  ensureSyncSchema(addressDb, 'address');
+  saveMainDatabase();
+  saveAddressDatabase();
 
   console.log('✓ 数据库初始化成功');
   return { mainDb, addressDb };
@@ -273,6 +277,94 @@ function createAddressSchema() {
   saveAddressDatabase();
 }
 
+
+/**
+ * Durable change journal used by the mobile delta-sync endpoint. Triggers
+ * capture writes from the existing web UI as well as writes made by sync.
+ */
+function ensureSyncSchema(database, scope) {
+  database.run(`
+    CREATE TABLE IF NOT EXISTS sync_events (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      entity TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      operation TEXT NOT NULL,
+      changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+
+  if (scope === 'main') {
+    database.run(`CREATE TABLE IF NOT EXISTS sync_processed (change_id TEXT PRIMARY KEY, processed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`);
+  }
+
+  const triggerSpecs = scope === 'main' ? [
+    ['logs', 'id'],
+    ['qsl_cards', 'qsl_id'],
+    ['callsigns', 'callsign'],
+  ] : [
+    ['addresses', 'callsign'],
+    ['sender_default', 'id'],
+  ];
+
+  for (const [table, key] of triggerSpecs) {
+    for (const operation of ['insert', 'update', 'delete']) {
+      const triggerName = `sync_${scope}_${table}_${operation}`;
+      const rowAlias = operation === 'delete' ? 'OLD' : 'NEW';
+      const hasUpdatedAt = operation === 'update' && table !== 'callsigns';
+      const timestampGuard = hasUpdatedAt ? 'WHEN NEW.updated_at IS NOT OLD.updated_at' : '';
+      database.run(`DROP TRIGGER IF EXISTS ${triggerName}`);
+      database.run(`
+        CREATE TRIGGER ${triggerName}
+        AFTER ${operation.toUpperCase()} ON ${table}
+        ${timestampGuard}
+        BEGIN
+          INSERT INTO sync_events (entity, entity_id, operation, changed_at)
+          VALUES ('${table}', CAST(${rowAlias}.${key} AS TEXT), '${operation}', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+        END
+      `);
+
+      // Some existing web routes update business fields without touching
+      // updated_at. Touch it in a second trigger. Its nested UPDATE is then
+      // captured exactly once by the journal trigger above.
+      if (operation === 'update' && table !== 'callsigns') {
+        const touchTriggerName = `sync_${scope}_${table}_touch_updated_at`;
+        database.run(`DROP TRIGGER IF EXISTS ${touchTriggerName}`);
+        database.run(`
+          CREATE TRIGGER ${touchTriggerName}
+          AFTER UPDATE ON ${table}
+          WHEN NEW.updated_at IS OLD.updated_at
+          BEGIN
+            UPDATE ${table}
+            SET updated_at = CASE
+              WHEN NEW.updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+1 second')
+              ELSE strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            END
+            WHERE ${key} = NEW.${key};
+          END
+        `);
+      }
+    }
+  }
+
+  // The link table has a composite key and is journaled separately.
+  if (scope === 'main') {
+    for (const operation of ['insert', 'update', 'delete']) {
+      const triggerName = `sync_main_qsl_log_link_${operation}`;
+      const rowAlias = operation === 'delete' ? 'OLD' : 'NEW';
+      database.run(`DROP TRIGGER IF EXISTS ${triggerName}`);
+      database.run(`
+        CREATE TRIGGER ${triggerName}
+        AFTER ${operation.toUpperCase()} ON qsl_log_link
+        BEGIN
+          INSERT INTO sync_events (entity, entity_id, operation, changed_at)
+          VALUES ('qsl_log_link', CAST(${rowAlias}.qsl_id AS TEXT) || ':' || CAST(${rowAlias}.log_id AS TEXT), '${operation}', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+        END
+      `);
+    }
+  }
+}
+
 /**
  * 将 undefined 归一化为 null（sql.js 无法绑定 undefined 类型的值）
  */
@@ -382,24 +474,31 @@ export function batch(callback, dbType = 'main') {
  * 执行事务
  */
 export function transaction(callback, dbType = 'main') {
-  const db = dbType === 'address' ? addressDb : mainDb;
-  
+  const database = dbType === 'address' ? addressDb : mainDb;
+  let transactionStarted = false;
+  saveSuppressedCount++;
+
   try {
-    db.run('BEGIN TRANSACTION');
+    database.run('BEGIN TRANSACTION');
+    transactionStarted = true;
     const result = callback();
-    db.run('COMMIT');
-    
-    // 保存到文件
-    if (dbType === 'address') {
-      saveAddressDatabase();
-    } else {
-      saveMainDatabase();
-    }
-    
+    database.run('COMMIT');
+    transactionStarted = false;
     return result;
   } catch (error) {
-    db.run('ROLLBACK');
+    if (transactionStarted) {
+      try { database.run('ROLLBACK'); } catch (rollbackError) {
+        console.error('Database transaction rollback failed:', rollbackError.message);
+      }
+    }
     throw error;
+  } finally {
+    saveSuppressedCount--;
+    // Persist once after the outermost transaction/batch has completed.
+    if (saveSuppressedCount === 0) {
+      if (dbType === 'address') saveAddressDatabase();
+      else saveMainDatabase();
+    }
   }
 }
 
@@ -423,6 +522,101 @@ export function prepare(sql, dbType = 'main') {
       return run(sql, paramArray, dbType);
     },
   };
+}
+
+
+/**
+ * Export/replace the two authoritative databases as SQLite byte arrays.
+ * Imported candidates are validated before any live database handle is changed.
+ */
+export function exportDatabaseFiles() {
+  saveMainDatabase();
+  saveAddressDatabase();
+  return {
+    main: Buffer.from(mainDb.export()),
+    address: Buffer.from(addressDb.export()),
+  };
+}
+
+function assertDatabaseIntegrity(database, requiredTables, label) {
+  const integrity = database.exec('PRAGMA integrity_check');
+  const result = integrity?.[0]?.values?.[0]?.[0];
+  if (String(result).toLowerCase() !== 'ok') {
+    throw new Error(`${label} database integrity check failed: ${result ?? 'no result'}`);
+  }
+  const tables = new Set(database.exec("SELECT name FROM sqlite_master WHERE type='table'")
+    .flatMap(row => row.values.map(value => String(value[0]))));
+  const missing = requiredTables.filter(table => !tables.has(table));
+  if (missing.length) throw new Error(`${label} database is missing required tables: ${missing.join(', ')}`);
+}
+
+export function importDatabaseFiles(mainBytes, addressBytes) {
+  if (!SQL) throw new Error('Database engine is not initialized');
+  const mainBuffer = Buffer.from(mainBytes || []);
+  const addressBuffer = Buffer.from(addressBytes || []);
+  if (!mainBuffer.length || !addressBuffer.length) throw new Error('Both main and address database files are required');
+
+  let candidateMain;
+  let candidateAddress;
+  try {
+    candidateMain = new SQL.Database(mainBuffer);
+    candidateAddress = new SQL.Database(addressBuffer);
+    assertDatabaseIntegrity(candidateMain, ['logs', 'qsl_cards', 'qsl_log_link', 'callsigns'], 'Main');
+    assertDatabaseIntegrity(candidateAddress, ['addresses', 'sender_default'], 'Address');
+  } catch (error) {
+    candidateMain?.close();
+    candidateAddress?.close();
+    throw new Error(`Invalid database pack: ${error.message}`);
+  }
+
+  const suffix = `.pack-import-${process.pid}-${Date.now()}`;
+  const mainTemp = `${MAIN_DB_PATH}${suffix}.tmp`;
+  const addressTemp = `${ADDRESS_DB_PATH}${suffix}.tmp`;
+  const mainBackup = `${MAIN_DB_PATH}${suffix}.bak`;
+  const addressBackup = `${ADDRESS_DB_PATH}${suffix}.bak`;
+  const previousMain = mainDb;
+  const previousAddress = addressDb;
+  let mainReplaced = false;
+  let addressReplaced = false;
+
+  try {
+    fs.writeFileSync(mainTemp, mainBuffer);
+    fs.writeFileSync(addressTemp, addressBuffer);
+    if (fs.existsSync(MAIN_DB_PATH)) fs.renameSync(MAIN_DB_PATH, mainBackup);
+    if (fs.existsSync(ADDRESS_DB_PATH)) fs.renameSync(ADDRESS_DB_PATH, addressBackup);
+    fs.renameSync(mainTemp, MAIN_DB_PATH);
+    mainReplaced = true;
+    fs.renameSync(addressTemp, ADDRESS_DB_PATH);
+    addressReplaced = true;
+
+    mainDb = candidateMain;
+    addressDb = candidateAddress;
+    ensureMainSchema();
+    ensureSyncSchema(mainDb, 'main');
+    ensureSyncSchema(addressDb, 'address');
+    saveMainDatabase();
+    saveAddressDatabase();
+
+    previousMain?.close();
+    previousAddress?.close();
+    for (const file of [mainBackup, addressBackup, mainTemp, addressTemp]) {
+      if (fs.existsSync(file)) fs.unlinkSync(file);
+    }
+    return { mainBytes: mainBuffer.length, addressBytes: addressBuffer.length };
+  } catch (error) {
+    mainDb = previousMain;
+    addressDb = previousAddress;
+    candidateMain?.close();
+    candidateAddress?.close();
+    if (mainReplaced && fs.existsSync(MAIN_DB_PATH)) fs.unlinkSync(MAIN_DB_PATH);
+    if (addressReplaced && fs.existsSync(ADDRESS_DB_PATH)) fs.unlinkSync(ADDRESS_DB_PATH);
+    if (fs.existsSync(mainBackup)) fs.renameSync(mainBackup, MAIN_DB_PATH);
+    if (fs.existsSync(addressBackup)) fs.renameSync(addressBackup, ADDRESS_DB_PATH);
+    for (const file of [mainTemp, addressTemp]) {
+      if (fs.existsSync(file)) fs.unlinkSync(file);
+    }
+    throw new Error(`Database restore failed; original databases were retained: ${error.message}`);
+  }
 }
 
 /**

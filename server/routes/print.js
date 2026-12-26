@@ -1,6 +1,6 @@
 import express from 'express';
 import { db } from '../db/database.js';
-import { printQueue, queueIdCounter } from './qsl.js';
+import { printQueue, enqueuePrintQueueItem, removePrintQueueItem, clearPrintQueue, findPrintQueueItemByClientId, persistPrintQueueItem } from '../services/printQueueStore.js';
 import { generateQSLPrintHTML, generateAddressPrintHTML, generateAddressBatchPrintHTML } from '../services/printService.js';
 
 const router = express.Router();
@@ -11,21 +11,25 @@ const router = express.Router();
  */
 router.post('/queue', (req, res) => {
   try {
-    const { type, qsl_id, layout, log_ids, sender, receiver, qsl_message } = req.body;
+    const { type, qsl_id, layout, log_ids, sender, receiver, qsl_message, client_job_id } = req.body;
 
     if (!type || !['qsl_label', 'address_label'].includes(type)) {
       return res.status(400).json({ success: false, error: 'Invalid type' });
     }
 
+    // A client-generated id makes retries safe when the phone reconnects.
+    const existing = client_job_id ? findPrintQueueItemByClientId(client_job_id) : null;
+    if (existing) {
+      return res.status(200).json({ success: true, data: existing, message: 'Already queued' });
+    }
+
     let queueItem = {
-      id: queueIdCounter.value++,
       type,
       qsl_id,
       layout,
       log_ids,
       sender,
       receiver,
-      // PSE/TNX 标签文字选择：PSE -> "PSE QSL"，TNX -> "QSL TNX"
       qsl_message: qsl_message === 'TNX' ? 'TNX' : 'PSE',
       status: 'ready',
       created_at: new Date().toISOString()
@@ -42,7 +46,7 @@ router.post('/queue', (req, res) => {
       queueItem.logs = logs;
     }
 
-    printQueue.push(queueItem);
+    queueItem = enqueuePrintQueueItem(queueItem, client_job_id || null);
 
     res.status(201).json({
       success: true,
@@ -510,6 +514,7 @@ router.post('/generate/batch', async (req, res) => {
 
         // 数据已经在队列中，直接标记为可打印
         item.status = 'ready';
+        persistPrintQueueItem(item);
         results.push({ queue_id: queueId, status: 'ready' });
       } catch (error) {
         errors.push({ queue_id: queueId, error: error.message });
@@ -541,7 +546,7 @@ router.delete('/queue/:id', (req, res) => {
       return res.status(404).json({ success: false, error: 'Queue item not found' });
     }
 
-    printQueue.splice(index, 1);
+    removePrintQueueItem(queueId);
 
     res.json({ success: true, message: 'Removed from queue' });
   } catch (error) {
@@ -556,8 +561,7 @@ router.delete('/queue/:id', (req, res) => {
  */
 router.delete('/queue', (req, res) => {
   try {
-    printQueue.length = 0; // 清空数组但保持引用
-    queueIdCounter.value = 1; // 重置计数器
+    clearPrintQueue();
 
     res.json({ success: true, message: 'Queue cleared' });
   } catch (error) {

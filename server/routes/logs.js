@@ -894,7 +894,7 @@ router.get('/export', (req, res) => {
     // 生成 ADIF 内容
     const adifContent = generateADIF(logs, {
       programId: 'QSL Manager',
-      programVersion: '2.0.0',
+      programVersion: '2.1.0',
       adifVersion: '3.1.0'
     });
 

@@ -1,0 +1,14 @@
+import apiClient from './client';
+
+export const backupApi = {
+  exportPack: () => apiClient.get('/backup/export', { responseType: 'blob' }),
+  importPack: (file) => {
+    const formData = new FormData();
+    formData.append('file', file, file.name);
+    return apiClient.post('/backup/import', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+  },
+};
+
+export default backupApi;

@@ -22,8 +22,10 @@ import {
   WarningOutlined,
   ReloadOutlined,
   CloudDownloadOutlined,
+  ExportOutlined,
+  ImportOutlined,
 } from '@ant-design/icons';
-import { configApi, updateApi } from '../api';
+import { configApi, updateApi, backupApi } from '../api';
 import useThemeStore from '../store/themeStore';
 
 const { Title, Text } = Typography;
@@ -41,6 +43,8 @@ const Settings = () => {
   const [updateInfo, setUpdateInfo] = useState(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [applyingUpdate, setApplyingUpdate] = useState(false);
+  const [exportingPack, setExportingPack] = useState(false);
+  const [importingPack, setImportingPack] = useState(false);
 
   useEffect(() => {
     fetchData();
@@ -234,6 +238,68 @@ const Settings = () => {
             console.error('Import database error:', error);
             message.error('导入失败: ' + (error.response?.data?.error || error.message));
             return Promise.reject();
+          }
+        },
+      });
+    };
+    input.click();
+  };
+
+  const handleExportPack = async () => {
+    try {
+      setExportingPack(true);
+      const blob = await backupApi.exportPack();
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `qsl-manager-${new Date().toISOString().replace(/[:.]/g, '-')}.pack`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+      message.success('完整数据库备份已导出');
+    } catch (error) {
+      message.error('备份导出失败: ' + (error.response?.data?.error || error.message));
+    } finally {
+      setExportingPack(false);
+    }
+  };
+
+  const handleSelectPackImport = () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.pack,application/vnd.qsl-manager.pack+json';
+    input.onchange = (event) => {
+      const file = event.target.files?.[0];
+      if (!file) return;
+      Modal.confirm({
+        title: '恢复完整数据库备份',
+        icon: <WarningOutlined style={{ color: '#faad14' }} />,
+        content: (
+          <div>
+            <p>即将导入 <strong>{file.name}</strong>。网页端与手机端现在使用相同的跨平台 .pack 数据格式。</p>
+            <p>网页端完整快照会替换服务端业务数据；手机端缓存备份会将已缓存记录及离线待同步修改合并到服务端，不会删除手机未缓存的服务端记录。</p>
+            <p style={{ color: '#ff4d4f', fontWeight: 600 }}>完整快照导入会覆盖现有业务数据。建议先导出当前 .pack 备份。</p>
+          </div>
+        ),
+        okText: '确认恢复',
+        okType: 'danger',
+        cancelText: '取消',
+        onOk: async () => {
+          try {
+            setImportingPack(true);
+            const response = await backupApi.importPack(file);
+            if (response.success) {
+              message.success('数据库恢复成功，正在刷新页面…');
+              setTimeout(() => window.location.reload(), 800);
+            } else {
+              message.error(response.error || '数据库恢复失败');
+            }
+          } catch (error) {
+            message.error('数据库恢复失败: ' + (error.response?.data?.error || error.message));
+            return Promise.reject();
+          } finally {
+            setImportingPack(false);
           }
         },
       });
@@ -447,6 +513,23 @@ const Settings = () => {
               onClick={handleApplyUpdate}
             >
               立即更新
+            </Button>
+          </Space>
+        </Space>
+      </Card>
+
+      {/* 完整数据库备份 */}
+      <Card title="完整数据库备份（.pack）" style={{ marginBottom: 24 }}>
+        <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+          <Text type="secondary">
+            与手机端共用平台无关的 .pack 格式，可在网页端与手机端之间迁移。网页端导出完整业务快照；导入网页端快照时完整恢复，导入手机端缓存备份时仅合并缓存记录和离线修改，避免清除手机未缓存的服务端数据。
+          </Text>
+          <Space wrap>
+            <Button type="primary" icon={<ExportOutlined />} loading={exportingPack} onClick={handleExportPack}>
+              导出完整数据库 .pack
+            </Button>
+            <Button danger icon={<ImportOutlined />} loading={importingPack} onClick={handleSelectPackImport}>
+              导入并恢复 .pack
             </Button>
           </Space>
         </Space>
