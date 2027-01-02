@@ -13,7 +13,14 @@ test('QSL creation-time repair endpoint validates same direction and updates tra
   assert.match(route, /创建时间修正只能选择同一方向的发卡或收卡编号/);
   assert.match(route, /SELECT qsl_id, direction, updated_at FROM qsl_cards/);
   assert.match(route, /buildCreatedAtUpdatesFromUpdatedAt\(cards\)/);
-  assert.match(route, /db\.transaction\(\(\) => \{/);
+  assert.match(
+    route,
+    /db\.transaction\(\(\) => \{\s*for \(const item of updates\) update\.run\(item\.created_at, item\.qsl_id\);\s*\}\);/
+  );
+  assert.doesNotMatch(
+    route,
+    /for \(const item of updates\) update\.run\(item\.created_at, item\.qsl_id\);\s*\}\)\(\);/
+  );
   assert.match(route, /UPDATE qsl_cards SET created_at = \? WHERE qsl_id = \?/);
   assert.doesNotMatch(route, /UPDATE qsl_cards SET created_at = \?, updated_at = \?/);
   const helper = read('server/utils/qslCreatedAtRepair.js');

@@ -593,7 +593,7 @@ router.post('/repair-created-at', (req, res) => {
     const update = db.prepare('UPDATE qsl_cards SET created_at = ? WHERE qsl_id = ?');
     db.transaction(() => {
       for (const item of updates) update.run(item.created_at, item.qsl_id);
-    })();
+    });
 
     res.json({
       success: true,
