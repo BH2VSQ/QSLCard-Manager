@@ -23,9 +23,12 @@ import {
   InfoCircleOutlined,
   PrinterOutlined,
   CheckCircleOutlined,
+  ClockCircleOutlined,
 } from '@ant-design/icons';
 import { qslApi, printApi } from '../api';
 import { matchesWildcard } from '../utils/wildcardSearch';
+import { formatDateTime } from '../utils/formatters';
+import { expandContiguousSelection } from '../utils/rangeSelection';
 
 const { Title, Text } = Typography;
 
@@ -240,6 +243,41 @@ const CardManagement = () => {
     });
   };
 
+  const handleRepairCreatedAt = async () => {
+    const selected = allCards.filter((card) => selectedCardKeys.includes(card.qsl_id));
+    if (selected.length === 0) {
+      message.warning('请先选择需要修正创建时间的卡片');
+      return;
+    }
+    const directions = new Set(selected.map((card) => card.direction));
+    if (directions.size !== 1) {
+      message.warning('创建时间修正只能选择同一方向的发卡或收卡编号');
+      return;
+    }
+    const direction = selected[0].direction;
+    const directionText = direction === 'TC' ? '发卡' : '收卡';
+    Modal.confirm({
+      title: '批量修正 QSL 编号创建时间',
+      content: `即将修正 ${selected.length} 张${directionText}编号。系统会将每张卡片的创建时间直接校正为该卡片当前记录的更新时间（UTC），不生成新的时间，也不会修改更新时间。此操作只修改创建时间，不改变编号、关联日志、出入库状态及出入库时间。`,
+      okText: '确认修正',
+      cancelText: '取消',
+      onOk: async () => {
+        setBatchProcessing(true);
+        try {
+          const response = await qslApi.repairCreatedAt(selected.map((card) => card.qsl_id));
+          const data = response.data || {};
+          message.success(response.message || `已修正 ${data.count || selected.length} 张卡片的创建时间`);
+          setSelectedCardKeys([]);
+          await fetchAllCards();
+        } catch (error) {
+          message.error(error.response?.data?.error || error.message || '批量修正创建时间失败');
+        } finally {
+          setBatchProcessing(false);
+        }
+      },
+    });
+  };
+
   const showCardDetails = async (record) => {
     setDetailModal({ open: true, loading: true, card: record, logs: [] });
     try {
@@ -341,7 +379,7 @@ const CardManagement = () => {
       dataIndex: 'created_at',
       key: 'created_at',
       width: 180,
-      render: (text) => text ? new Date(text).toLocaleString('zh-CN') : '-',
+      render: (text) => formatDateTime(text) || '-',
     },
     {
       title: '操作',
@@ -417,6 +455,22 @@ const CardManagement = () => {
       )
     : currentCards;
 
+  // 卡片列表已在客户端载入全部结果，范围可跨分页，但仅限当前标签及搜索结果。
+  const handleSelectCardRange = () => {
+    const range = expandContiguousSelection(filteredCards, selectedCardKeys, 'qsl_id');
+    if (!range.ok) {
+      message.warning(range.reason);
+      return;
+    }
+    const rangeCards = filteredCards.filter((card) => range.keys.includes(card.qsl_id));
+    if (new Set(rangeCards.map((card) => card.direction)).size !== 1) {
+      message.warning('所选范围同时包含发卡和收卡编号，请调整首尾记录，使范围保持同一方向');
+      return;
+    }
+    setSelectedCardKeys(range.keys);
+    message.success(`已按当前表格顺序选择 ${range.count} 张卡片`);
+  };
+
   const selectedCardsForBulk = allCards.filter((card) => selectedCardKeys.includes(card.qsl_id));
   const selectedDirections = new Set(selectedCardsForBulk.map((card) => card.direction));
   const batchInventorySelectionValid = selectedCardsForBulk.length > 0
@@ -428,8 +482,25 @@ const CardManagement = () => {
   const canBatchPrint = ['pending_out', 'pending_in', 'out_stock', 'in_stock'].includes(activeTab);
   const rowSelection = {
     selectedRowKeys: selectedCardKeys,
-    onChange: (keys) => setSelectedCardKeys(keys),
-    preserveSelectedRowKeys: false,
+    onChange: (keys, selectedRows) => {
+      const directions = new Set(selectedRows.map((card) => card.direction));
+      if (directions.size > 1) {
+        const firstDirection = selectedRows[0]?.direction;
+        const sameDirectionKeys = selectedRows
+          .filter((card) => card.direction === firstDirection)
+          .map((card) => card.qsl_id);
+        message.warning('发卡（TC）和收卡（RC）不能同时选择，已保留先选方向的卡片');
+        setSelectedCardKeys(sameDirectionKeys);
+        return;
+      }
+      setSelectedCardKeys(keys);
+    },
+    getCheckboxProps: (record) => ({
+      disabled: selectedCardsForBulk.length > 0
+        && selectedDirections.size === 1
+        && record.direction !== selectedCardsForBulk[0].direction,
+    }),
+    preserveSelectedRowKeys: true,
   };
 
   // 计算各标签的数量（基于所有卡片）
@@ -460,7 +531,7 @@ const CardManagement = () => {
     <div>
       <Title level={2}>卡片管理</Title>
       <Text type="secondary">
-        查看和管理 QSL 卡片，支持重新分配编号、批量出入库、打印及解绑
+        查看和管理 QSL 卡片，支持重新分配编号、批量修正创建时间、批量出入库、打印及解绑
       </Text>
 
       <Card style={{ marginTop: 24 }}>
@@ -476,7 +547,7 @@ const CardManagement = () => {
             placeholder="搜索QSL卡号或日志ID"
             prefix={<SearchOutlined />}
             value={searchText}
-            onChange={(e) => setSearchText(e.target.value)}
+            onChange={(e) => { setSearchText(e.target.value); setSelectedCardKeys([]); }}
             style={{ width: 300 }}
             allowClear
           />
@@ -486,6 +557,22 @@ const CardManagement = () => {
             loading={loading}
           >
             刷新
+          </Button>
+          <Tooltip title="先勾选当前筛选结果中范围的首尾两张卡片，再点击此按钮；将按表格当前顺序选中首尾之间的全部卡片，可跨分页。">
+            <Button
+              onClick={handleSelectCardRange}
+              disabled={selectedCardKeys.length !== 2}
+            >
+              范围选择（首尾两条）
+            </Button>
+          </Tooltip>
+          <Button
+            icon={<ClockCircleOutlined />}
+            onClick={handleRepairCreatedAt}
+            loading={batchProcessing}
+            disabled={selectedCardKeys.length === 0 || selectedDirections.size !== 1}
+          >
+            修正创建时间 ({selectedCardKeys.length})
           </Button>
           {canBatchPrint && (
             <Button
@@ -550,8 +637,8 @@ const CardManagement = () => {
                   : detailModal.card.status === 'out_stock' ? '已发出' : '已收到'}
               </Tag>
             </Descriptions.Item>
-            <Descriptions.Item label="创建时间">{detailModal.card.created_at || '-'}</Descriptions.Item>
-            <Descriptions.Item label="更新时间">{detailModal.card.updated_at || '-'}</Descriptions.Item>
+            <Descriptions.Item label="创建时间（UTC）">{formatDateTime(detailModal.card.created_at) || '-'}</Descriptions.Item>
+            <Descriptions.Item label="更新时间（UTC）">{formatDateTime(detailModal.card.updated_at) || '-'}</Descriptions.Item>
             <Descriptions.Item label="关联日志数">{detailModal.logs.length}</Descriptions.Item>
             <Descriptions.Item label="QSL 编号">{detailModal.card.qsl_id}</Descriptions.Item>
           </Descriptions>

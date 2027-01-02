@@ -1,4 +1,6 @@
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+dayjs.extend(utc);
 
 /**
  * 格式化日期
@@ -32,7 +34,9 @@ export const formatTime = (time) => {
  */
 export const formatDateTime = (datetime) => {
   if (!datetime) return '';
-  return dayjs(datetime).format('YYYY-MM-DD HH:mm:ss');
+  const raw = String(datetime).trim();
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(raw) ? `${raw.replace(' ', 'T')}Z` : raw;
+  return dayjs.utc(normalized).format('YYYY-MM-DD HH:mm:ss');
 };
 
 /**

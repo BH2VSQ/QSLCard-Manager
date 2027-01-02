@@ -16,7 +16,7 @@ class QSLIDGenerator {
    * @param {string} direction - 'RC' 或 'TC'
    * @returns {number}
    */
-  static getNextSerial(direction, year = new Date().getFullYear()) {
+  static getNextSerial(direction, year = new Date().getUTCFullYear()) {
     const { yearCode } = normalizeQslYear(year);
 
     // 现有卡片中的最大序号
@@ -55,7 +55,7 @@ class QSLIDGenerator {
    * @param {string} direction - 'RC' 或 'TC'
    * @returns {string}
    */
-  static generate(direction, year = new Date().getFullYear()) {
+  static generate(direction, year = new Date().getUTCFullYear()) {
     if (!['RC', 'TC'].includes(direction)) {
       throw new Error('Direction must be "RC" or "TC"');
     }

@@ -13,7 +13,7 @@ import {
 import { SearchOutlined, ReloadOutlined } from '@ant-design/icons';
 import { qslApi } from '../api';
 import { STATUS_TEXT, DIRECTION_TEXT, getStatusText } from '../utils/constants';
-import { formatQslId, formatDate, formatTime, formatFreq } from '../utils/formatters';
+import { formatQslId, formatDate, formatTime, formatFreq, formatDateTime } from '../utils/formatters';
 
 const { Title, Text } = Typography;
 
@@ -178,12 +178,12 @@ const Scanner = () => {
                   {getStatusText(cardInfo.status, cardInfo.direction)}
                 </Tag>
               </Descriptions.Item>
-              <Descriptions.Item label="创建时间" span={2}>
-                {cardInfo.created_at}
+              <Descriptions.Item label="创建时间（UTC）" span={2}>
+                {formatDateTime(cardInfo.created_at)}
               </Descriptions.Item>
               {cardInfo.updated_at && (
-                <Descriptions.Item label="更新时间" span={2}>
-                  {cardInfo.updated_at}
+                <Descriptions.Item label="更新时间（UTC）" span={2}>
+                  {formatDateTime(cardInfo.updated_at)}
                 </Descriptions.Item>
               )}
             </Descriptions>

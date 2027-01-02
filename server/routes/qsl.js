@@ -1,10 +1,11 @@
 import express from 'express';
 import { db } from '../db/database.js';
 import QSLIDGenerator from '../services/qslGenerator.js';
-import dayjs from 'dayjs';
+import { formatUtcSqlTimestamp } from '../utils/utcTime.js';
 import { enqueuePrintQueueItem, printQueue, queueIdCounter } from '../services/printQueueStore.js';
 import { toSqlLikePattern } from '../utils/sqlLikePattern.js';
 import { normalizeInventoryTimestamp } from '../utils/qslBackfill.js';
+import { buildCreatedAtUpdatesFromUpdatedAt } from '../utils/qslCreatedAtRepair.js';
 
 const router = express.Router();
 
@@ -42,7 +43,7 @@ const addToPrintQueue = (qslId, layout, logIds, qslMessage = 'PSE') => {
  */
 router.post('/generate', (req, res) => {
   try {
-    const { log_ids, direction, mode = 'multi', year = new Date().getFullYear(), initial_status = 'pending', processed_at = null, qsl_message = 'PSE', enqueue_print = false } = req.body;
+    const { log_ids, direction, mode = 'multi', year = new Date().getUTCFullYear(), initial_status = 'pending', processed_at = null, qsl_message = 'PSE', enqueue_print = false } = req.body;
 
     if (!log_ids || !Array.isArray(log_ids) || log_ids.length === 0) {
       return res.status(400).json({ success: false, error: 'Invalid log_ids' });
@@ -66,7 +67,7 @@ router.post('/generate', (req, res) => {
     }
 
     const generatedCards = [];
-    const now = dayjs().format('YYYY-MM-DD HH:mm:ss');
+    const now = formatUtcSqlTimestamp();
     const createdAt = backfillTimestamp?.created_at || now;
     const cardStatus = initial_status;
 
@@ -212,7 +213,7 @@ router.post('/merge', (req, res) => {
         if (sourceCard || (card.status || 'pending') === 'pending') {
           db.prepare(`UPDATE logs SET ${statusField} = 'Y', updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(logId);
         } else {
-          const assignedDate = targetProcessedDate || log[dateField] || dayjs().format('YYYYMMDD');
+          const assignedDate = targetProcessedDate || log[dateField] || new Date().toISOString().slice(0, 10).replaceAll('-', '');
           db.prepare(`UPDATE logs SET ${statusField} = 'Y', ${dateField} = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(assignedDate, logId);
         }
         mergedIds.push(logId);
@@ -444,7 +445,7 @@ router.post('/reassign', (req, res) => {
     const requestedLogIds = Array.isArray(req.body?.log_ids)
       ? [...new Set(req.body.log_ids.map(Number).filter(value => Number.isSafeInteger(value) && value > 0))]
       : [];
-    const year = Number(req.body?.year || new Date().getFullYear());
+    const year = Number(req.body?.year || new Date().getUTCFullYear());
     if (!Number.isInteger(year) || year < 2000 || year > 2099) {
       return res.status(400).json({ success: false, error: 'year must be between 2000 and 2099' });
     }
@@ -476,8 +477,8 @@ router.post('/reassign', (req, res) => {
 
     const statusField = direction === 'TC' ? 'qsl_sent' : 'qsl_rcvd';
     const dateField = direction === 'TC' ? 'qsl_sent_date' : 'qsl_rcvd_date';
-    const now = dayjs().format('YYYY-MM-DD HH:mm:ss');
-    const currentDate = dayjs().format('YYYYMMDD');
+    const now = formatUtcSqlTimestamp();
+    const currentDate = new Date().toISOString().slice(0, 10).replaceAll('-', '');
     const groups = new Map();
 
     for (const logId of targetLogIds) {
@@ -565,6 +566,52 @@ router.post('/reassign', (req, res) => {
 });
 
 /**
+ * 批量修正 QSL 编号创建时间。
+ * POST /api/qsl/repair-created-at { qsl_ids: [...] }
+ * 仅允许同一方向；将每张卡片的 created_at 校正为该卡片自己的 updated_at。
+ * updated_at 本身保持不变，不生成当前时间或人为的连续时间。
+ */
+router.post('/repair-created-at', (req, res) => {
+  try {
+    const ids = Array.isArray(req.body?.qsl_ids)
+      ? [...new Set(req.body.qsl_ids.map(value => String(value || '').trim().toUpperCase()).filter(Boolean))]
+      : [];
+    if (ids.length === 0) return res.status(400).json({ success: false, error: 'qsl_ids must contain at least one QSL ID' });
+
+    const placeholders = ids.map(() => '?').join(',');
+    const cards = db.prepare(`SELECT qsl_id, direction, updated_at FROM qsl_cards WHERE qsl_id IN (${placeholders})`).all(...ids);
+    const found = new Set(cards.map(card => card.qsl_id));
+    const missing = ids.filter(id => !found.has(id));
+    if (missing.length) return res.status(404).json({ success: false, error: `卡片不存在：${missing.join(', ')}` });
+
+    const directions = new Set(cards.map(card => card.direction));
+    if (directions.size !== 1 || !['TC', 'RC'].includes(cards[0].direction)) {
+      return res.status(400).json({ success: false, error: '创建时间修正只能选择同一方向的发卡或收卡编号，不能混合选择' });
+    }
+
+    const updates = buildCreatedAtUpdatesFromUpdatedAt(cards);
+    const update = db.prepare('UPDATE qsl_cards SET created_at = ? WHERE qsl_id = ?');
+    db.transaction(() => {
+      for (const item of updates) update.run(item.created_at, item.qsl_id);
+    })();
+
+    res.json({
+      success: true,
+      data: {
+        direction: cards[0].direction,
+        count: updates.length,
+        updated_qsl_ids: updates.map(item => item.qsl_id),
+        corrected_created_at: updates.map(item => ({ qsl_id: item.qsl_id, created_at: item.created_at })),
+      },
+      message: `已将 ${updates.length} 张卡片的创建时间校正为各自的更新时间（UTC），原更新时间保持不变`,
+    });
+  } catch (error) {
+    console.error('Repair QSL created_at error:', error);
+    res.status(400).json({ success: false, error: error.message });
+  }
+});
+
+/**
  * 批量出库/入库。所有卡片必须属于同一方向；已完成的卡片保持原处理时间。
  * POST /api/qsl/batch-process { qsl_ids: [...] }
  */
@@ -587,8 +634,8 @@ router.post('/batch-process', (req, res) => {
     const status = direction === 'TC' ? 'out_stock' : 'in_stock';
     const dateField = direction === 'TC' ? 'qsl_sent_date' : 'qsl_rcvd_date';
     const statusField = direction === 'TC' ? 'qsl_sent' : 'qsl_rcvd';
-    const now = dayjs().format('YYYY-MM-DD HH:mm:ss');
-    const date = dayjs().format('YYYYMMDD');
+    const now = formatUtcSqlTimestamp();
+    const date = new Date().toISOString().slice(0, 10).replaceAll('-', '');
     const updated = [];
     const skipped = [];
 
@@ -641,8 +688,8 @@ router.post('/scan', (req, res) => {
       return res.status(404).json({ success: false, error: 'QSL card not found' });
     }
 
-    const currentDate = dayjs().format('YYYYMMDD');
-    const processedAt = dayjs().format('YYYY-MM-DD HH:mm:ss');
+    const currentDate = new Date().toISOString().slice(0, 10).replaceAll('-', '');
+    const processedAt = formatUtcSqlTimestamp();
     const direction = card.direction;
 
     // 确定更新字段

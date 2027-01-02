@@ -192,7 +192,7 @@ function ensureMainSchema() {
 
   // 为已有数据初始化序号水印：以当前年份每个方向的最大序号作为起点，
   // 后续解绑/回收卡号后序号不复用（留出空位）
-  const currentYear = new Date().getFullYear().toString().slice(-2);
+  const currentYear = new Date().getUTCFullYear().toString().slice(-2);
   for (const direction of ['RC', 'TC']) {
     const existing = mainDb.exec(
       `SELECT last_serial FROM qsl_serial_counter WHERE year = '${currentYear}' AND direction = '${direction}'`

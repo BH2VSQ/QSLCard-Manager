@@ -29,9 +29,13 @@ import {
 } from '@ant-design/icons';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
 import { logsApi, qslApi, printApi } from '../api';
 import { MODES_LIST } from '../utils/constants';
 import { formatDate, formatTime } from '../utils/formatters';
+import { expandContiguousSelection } from '../utils/rangeSelection';
+
+dayjs.extend(utc);
 
 const { Title } = Typography;
 
@@ -41,6 +45,7 @@ const LogManagement = () => {
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(false);
   const [selectedRowKeys, setSelectedRowKeys] = useState([]);
+  const [rangeSelecting, setRangeSelecting] = useState(false);
   const [pagination, setPagination] = useState({
     current: 1,
     pageSize: 50,
@@ -61,9 +66,9 @@ const LogManagement = () => {
     open: false,
     direction: 'RC',
     logIds: [],
-    year: new Date().getFullYear(),
+    year: new Date().getUTCFullYear(),
     initialStatus: 'pending',
-    processedAt: `${new Date().getFullYear()}-12-31 08:00:00`,
+    processedAt: `${new Date().getUTCFullYear()}-12-31 08:00:00`,
   });
   const [mergeModal, setMergeModal] = useState({
     open: false,
@@ -161,11 +166,13 @@ const LogManagement = () => {
   };
 
   const handleFilterChange = (key, value) => {
+    setSelectedRowKeys([]);
     setFilters((prev) => ({ ...prev, [key]: value }));
     setPagination((prev) => ({ ...prev, current: 1 }));
   };
 
   const handleResetFilters = () => {
+    setSelectedRowKeys([]);
     setFilters({
       my_callsign: '',
       my_gridsquare: '',
@@ -431,7 +438,7 @@ const LogManagement = () => {
           const response = await qslApi.reassign({
             log_ids: selectedRowKeys,
             direction,
-            year: new Date().getFullYear(),
+            year: new Date().getUTCFullYear(),
             initial_status: direction === 'TC' ? 'out_stock' : 'in_stock',
           });
           const data = response.data || [];
@@ -493,7 +500,7 @@ const LogManagement = () => {
 
       // 弹出选项对话框：仅设置多条日志的编号分配方式
       setGenMode('multi');
-      const currentYear = new Date().getFullYear();
+      const currentYear = new Date().getUTCFullYear();
       const defaultYear = selectedQsoYears.size === 1 ? [...selectedQsoYears][0] : currentYear;
       setGenerateModal({ open: true, direction, logIds: logsToProcess, year: defaultYear, initialStatus: 'pending', processedAt: `${defaultYear}-12-31 08:00:00` });
     } catch (error) {
@@ -763,9 +770,45 @@ const LogManagement = () => {
     },
   ];
 
+  const handleSelectLogRange = async () => {
+    if (selectedRowKeys.length !== 2) {
+      message.warning('请先只勾选范围的首尾两条日志');
+      return;
+    }
+    setRangeSelecting(true);
+    try {
+      // 日志列表由服务端分页加载；按当前筛选条件一次取回完整有序结果，支持跨页范围选择。
+      const response = await logsApi.getList({
+        page: 1,
+        limit: Math.max(1, Number(pagination.total) || logs.length),
+        my_callsign: filters.my_callsign,
+        my_gridsquare: filters.my_gridsquare,
+        station_callsign: filters.callsign,
+        mode: filters.mode === '全部模式' ? '' : filters.mode,
+        qsl_id: filters.qsl_id,
+        start_date: filters.start_date,
+        end_date: filters.end_date,
+      });
+      if (!response.success) throw new Error('获取完整日志范围失败');
+      const orderedLogs = response.data?.logs || [];
+      const range = expandContiguousSelection(orderedLogs, selectedRowKeys, 'id');
+      if (!range.ok) {
+        message.warning(range.reason);
+        return;
+      }
+      setSelectedRowKeys(range.keys);
+      message.success(`已按当前筛选结果的表格顺序选择 ${range.count} 条日志`);
+    } catch (error) {
+      message.error(error.response?.data?.error || error.message || '范围选择失败');
+    } finally {
+      setRangeSelecting(false);
+    }
+  };
+
   const rowSelection = {
     selectedRowKeys,
     onChange: setSelectedRowKeys,
+    preserveSelectedRowKeys: true,
   };
 
   const detectedQslIds = new Set(mergeModal.detectedResults.map((card) => card.qsl_id));
@@ -862,6 +905,14 @@ const LogManagement = () => {
             onClick={() => navigate('/logs/new')}
           >
             添加新通联日志
+          </Button>
+          <Button
+            onClick={handleSelectLogRange}
+            disabled={selectedRowKeys.length !== 2}
+            loading={rangeSelecting}
+            title="先勾选当前筛选结果中范围的首尾两条日志，再点击此按钮，包含首尾及中间全部记录，可跨分页。"
+          >
+            范围选择（首尾两条）
           </Button>
           <Button
             type="primary"
@@ -1050,8 +1101,8 @@ const LogManagement = () => {
               value={generateModal.year}
               onChange={(year) => setGenerateModal((current) => ({ ...current, year, processedAt: `${year}-12-31 08:00:00` }))}
               options={Array.from(
-                { length: Math.max(1, new Date().getFullYear() - 2000 + 1) },
-                (_, index) => new Date().getFullYear() - index
+                { length: Math.max(1, new Date().getUTCFullYear() - 2000 + 1) },
+                (_, index) => new Date().getUTCFullYear() - index
               ).map((year) => ({ value: year, label: `${year} 年` }))}
             />
             <div style={{ marginTop: 6, color: '#888', fontSize: 12 }}>
@@ -1072,16 +1123,16 @@ const LogManagement = () => {
             />
             {generateModal.initialStatus === 'processed' && (
               <div style={{ marginTop: 12 }}>
-                <div style={{ marginBottom: 6 }}>出/入库时间（默认所选年份 12 月 31 日 08:00:00）：</div>
+                <div style={{ marginBottom: 6 }}>出/入库时间（UTC，24 小时制；默认所选年份 12 月 31 日 08:00:00）：</div>
                 <DatePicker
                   showTime={{ format: 'HH:mm:ss' }}
                   format="YYYY-MM-DD HH:mm:ss"
                   style={{ width: '100%' }}
-                  value={dayjs(generateModal.processedAt)}
-                  onChange={(value) => value && setGenerateModal((current) => ({ ...current, processedAt: value.format('YYYY-MM-DD HH:mm:ss') }))}
+                  value={dayjs.utc(generateModal.processedAt)}
+                  onChange={(value) => value && setGenerateModal((current) => ({ ...current, processedAt: dayjs.utc(value.format('YYYY-MM-DD HH:mm:ss')).format('YYYY-MM-DD HH:mm:ss') }))}
                   allowClear={false}
                 />
-                <div style={{ marginTop: 6, color: '#888', fontSize: 12 }}>卡片创建时间固定为所选编号年份 12 月 31 日 08:00:00，修改出/入库时间不会改变创建时间。</div>
+                <div style={{ marginTop: 6, color: '#888', fontSize: 12 }}>卡片创建时间自动记录实际创建时的当前 UTC 时间；此处仅设置出/入库时间。</div>
               </div>
             )}
           </div>

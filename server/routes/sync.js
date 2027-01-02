@@ -1,22 +1,18 @@
 import express from 'express';
 import { db, addressDb } from '../db/database.js';
 import { enqueuePrintQueueItem } from '../services/printQueueStore.js';
+import { formatUtcSqlTimestamp, parseUtcTimestamp } from '../utils/utcTime.js';
 
 const router = express.Router();
 
 function parseTimestamp(value) {
-  if (value == null || value === '') return NaN;
-  const raw = String(value);
-  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(raw)
-    ? `${raw.replace(' ', 'T')}Z`
-    : raw;
-  return Date.parse(normalized);
+  return parseUtcTimestamp(value);
 }
 
 function normalizeRowTimestamps(row) {
   if (!row) return row;
   const normalized = { ...row };
-  for (const field of ['updated_at']) {
+  for (const field of ['created_at', 'updated_at', 'processed_at']) {
     const timestamp = parseTimestamp(normalized[field]);
     if (Number.isFinite(timestamp)) normalized[field] = new Date(timestamp).toISOString();
   }
@@ -48,6 +44,12 @@ function sameValue(left, right) {
 
 function upsert(entity, payload, basePayload = null) {
   let clean = cleanPayload(entity, payload);
+  for (const field of ['created_at', 'updated_at', 'processed_at']) {
+    if (Object.hasOwn(clean, field) && clean[field] != null && clean[field] !== '') {
+      const timestamp = parseUtcTimestamp(clean[field]);
+      if (Number.isFinite(timestamp)) clean[field] = formatUtcSqlTimestamp(new Date(timestamp));
+    }
+  }
   if (entity === 'qsl_log_link') {
     if (!clean.qsl_id || !clean.log_id) throw new Error('qsl_log_link requires qsl_id and log_id');
     db.prepare('INSERT OR REPLACE INTO qsl_log_link (qsl_id, log_id) VALUES (?, ?)').run(clean.qsl_id, clean.log_id);

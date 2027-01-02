@@ -2,7 +2,7 @@
  * Normalize a four-digit allocation year for the YY prefix used by QSL IDs.
  * The ID format intentionally retains its existing two-digit year field.
  */
-export function normalizeQslYear(value, fallbackYear = new Date().getFullYear()) {
+export function normalizeQslYear(value, fallbackYear = new Date().getUTCFullYear()) {
   const candidate = value === undefined || value === null || value === ''
     ? fallbackYear
     : Number(value);

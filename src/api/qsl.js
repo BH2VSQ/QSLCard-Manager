@@ -13,6 +13,9 @@ export const qslApi = {
   // 批量出库/入库
   batchProcess: (qslIds) => apiClient.post('/qsl/batch-process', { qsl_ids: qslIds }),
 
+  // 批量修正 QSL 编号创建时间（仅同一方向）
+  repairCreatedAt: (qslIds) => apiClient.post('/qsl/repair-created-at', { qsl_ids: qslIds }),
+
   // 获取日志关联的卡片
   getByLog: (logId) => apiClient.get(`/qsl/by-log/${logId}`),
 

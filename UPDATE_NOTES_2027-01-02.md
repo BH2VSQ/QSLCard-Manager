@@ -40,3 +40,14 @@ npm run test:qsl-year
 ```
 
 The tests use Node.js built-in test runner and require no additional packages.
+
+## QSL creation-time repair and UTC timestamp standardization
+
+- Added `POST /api/qsl/repair-created-at` for batch correction of QSL card creation timestamps.
+- The endpoint rejects missing IDs and mixed TC/RC selections, then sorts by the existing `created_at` (ascending) with `qsl_id` as the deterministic tie-breaker.
+- It assigns a one-second UTC sequence ending at the current UTC second and updates `updated_at` in the same database transaction. QSL IDs, links, card status, and `processed_at` are not changed.
+- Card Management now offers a multi-select “修正创建时间” action and prevents selecting TC and RC cards together.
+- QSL backfill now records `created_at` at actual creation time, independently from the selected inventory `processed_at` date.
+- Server QSL timestamps and synced timestamps are normalized/interpreted as UTC. Web date-time formatting and inventory date pickers display/submit UTC 24-hour values.
+- Mobile offline QSL creation now always uses the actual UTC creation time instead of the historical year-end placeholder. Notebook and scan-history timestamps display UTC.
+- Existing historical timestamp values are not globally shifted because older timezone-less records do not contain enough information to determine their original timezone; use the new batch correction for affected QSL cards.
