@@ -20,7 +20,7 @@ const ENTITY_NAMES = [
 
 const MAIN_COLUMNS = {
   logs: ['id', 'sort_id', 'my_callsign', 'station_callsign', 'qso_date', 'time_on', 'time_off', 'band', 'band_rx', 'freq', 'freq_rx', 'mode', 'submode', 'rst_sent', 'rst_rcvd', 'tx_pwr', 'comment', 'notes', 'adif_blob', 'qsl_sent', 'qsl_rcvd', 'qsl_sent_date', 'qsl_rcvd_date', 'sat_name', 'sat_mode', 'prop_mode', 'my_gridsquare', 'gridsquare', 'repeater_callsign', 'repeater_location', 'uplink_freq', 'downlink_freq', 'phone', 'address', 'postal_code', 'country', 'created_at', 'updated_at'],
-  qsl_cards: ['qsl_id', 'direction', 'status', 'created_at', 'updated_at'],
+  qsl_cards: ['qsl_id', 'direction', 'status', 'processed_at', 'created_at', 'updated_at'],
   qsl_log_link: ['qsl_id', 'log_id'],
   callsigns: ['callsign'],
 };

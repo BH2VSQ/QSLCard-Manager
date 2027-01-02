@@ -129,6 +129,7 @@ function createMainSchema() {
       qsl_id TEXT PRIMARY KEY,
       direction TEXT NOT NULL,
       status TEXT DEFAULT 'pending',
+      processed_at TEXT,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP,
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP
     )
@@ -201,6 +202,19 @@ function ensureMainSchema() {
         `INSERT OR REPLACE INTO qsl_serial_counter (year, direction, last_serial) VALUES ('${currentYear}', '${direction}', ${maxSerial})`
       );
     }
+  }
+
+  // Keep a full local wall-clock timestamp for historical or scanned inventory actions.
+  try {
+    const cardInfo = mainDb.exec('PRAGMA table_info(qsl_cards)');
+    if (cardInfo[0]) {
+      const columns = cardInfo[0].values.map(row => row[1]);
+      if (!columns.includes('processed_at')) {
+        mainDb.run('ALTER TABLE qsl_cards ADD COLUMN processed_at TEXT');
+      }
+    }
+  } catch (error) {
+    console.warn('检查/添加 qsl_cards.processed_at 字段时出错:', error.message);
   }
 
   // 检查并添加缺失的字段（用于已有数据库升级）

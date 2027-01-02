@@ -12,6 +12,7 @@ import {
   Popconfirm,
   Radio,
   Descriptions,
+  DatePicker,
 } from 'antd';
 import {
   PlusOutlined,
@@ -27,6 +28,7 @@ import {
   EyeOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import dayjs from 'dayjs';
 import { logsApi, qslApi, printApi } from '../api';
 import { MODES_LIST } from '../utils/constants';
 import { formatDate, formatTime } from '../utils/formatters';
@@ -59,6 +61,8 @@ const LogManagement = () => {
     direction: 'RC',
     logIds: [],
     year: new Date().getFullYear(),
+    initialStatus: 'pending',
+    processedAt: `${new Date().getFullYear()}-12-31 08:00:00`,
   });
   const [mergeModal, setMergeModal] = useState({
     open: false,
@@ -455,7 +459,7 @@ const LogManagement = () => {
       setGenMode('multi');
       const currentYear = new Date().getFullYear();
       const defaultYear = selectedQsoYears.size === 1 ? [...selectedQsoYears][0] : currentYear;
-      setGenerateModal({ open: true, direction, logIds: logsToProcess, year: defaultYear });
+      setGenerateModal({ open: true, direction, logIds: logsToProcess, year: defaultYear, initialStatus: 'pending', processedAt: `${defaultYear}-12-31 08:00:00` });
     } catch (error) {
       setLoading(false);
       message.error('生成卡片失败');
@@ -473,6 +477,8 @@ const LogManagement = () => {
         direction,
         mode,
         year: generateModal.year,
+        initial_status: generateModal.initialStatus === 'processed' ? (direction === 'TC' ? 'out_stock' : 'in_stock') : 'pending',
+        processed_at: generateModal.initialStatus === 'processed' ? generateModal.processedAt : undefined,
         enqueue_print: false,
       });
 
@@ -985,7 +991,7 @@ const LogManagement = () => {
             <Select
               style={{ width: '100%' }}
               value={generateModal.year}
-              onChange={(year) => setGenerateModal((current) => ({ ...current, year }))}
+              onChange={(year) => setGenerateModal((current) => ({ ...current, year, processedAt: `${year}-12-31 08:00:00` }))}
               options={Array.from(
                 { length: Math.max(1, new Date().getFullYear() - 2000 + 1) },
                 (_, index) => new Date().getFullYear() - index
@@ -994,6 +1000,33 @@ const LogManagement = () => {
             <div style={{ marginTop: 6, color: '#888', fontSize: 12 }}>
               将使用所选年份的独立序号继续分配，卡号仍保留两位年份前缀。
             </div>
+          </div>
+          <div style={{ width: '100%' }}>
+            <div style={{ marginBottom: 8 }}>补录卡片状态：</div>
+            <Radio.Group
+              value={generateModal.initialStatus}
+              onChange={(event) => setGenerateModal((current) => ({ ...current, initialStatus: event.target.value }))}
+              optionType="button"
+              buttonStyle="solid"
+              options={[
+                { label: generateModal.direction === 'TC' ? '待出库' : '待入库', value: 'pending' },
+                { label: generateModal.direction === 'TC' ? '直接标记已出库' : '直接标记已入库', value: 'processed' },
+              ]}
+            />
+            {generateModal.initialStatus === 'processed' && (
+              <div style={{ marginTop: 12 }}>
+                <div style={{ marginBottom: 6 }}>出/入库时间（默认所选年份 12 月 31 日 08:00:00）：</div>
+                <DatePicker
+                  showTime={{ format: 'HH:mm:ss' }}
+                  format="YYYY-MM-DD HH:mm:ss"
+                  style={{ width: '100%' }}
+                  value={dayjs(generateModal.processedAt)}
+                  onChange={(value) => value && setGenerateModal((current) => ({ ...current, processedAt: value.format('YYYY-MM-DD HH:mm:ss') }))}
+                  allowClear={false}
+                />
+                <div style={{ marginTop: 6, color: '#888', fontSize: 12 }}>卡片创建时间固定为所选编号年份 12 月 31 日 08:00:00，修改出/入库时间不会改变创建时间。</div>
+              </div>
+            )}
           </div>
           {generateModal.logIds.length > 1 && (
             <div>

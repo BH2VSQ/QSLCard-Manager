@@ -4,6 +4,7 @@ import QSLIDGenerator from '../services/qslGenerator.js';
 import dayjs from 'dayjs';
 import { enqueuePrintQueueItem, printQueue, queueIdCounter } from '../services/printQueueStore.js';
 import { toSqlLikePattern } from '../utils/sqlLikePattern.js';
+import { normalizeInventoryTimestamp } from '../utils/qslBackfill.js';
 
 const router = express.Router();
 
@@ -41,7 +42,7 @@ const addToPrintQueue = (qslId, layout, logIds, qslMessage = 'PSE') => {
  */
 router.post('/generate', (req, res) => {
   try {
-    const { log_ids, direction, mode = 'multi', year = new Date().getFullYear(), qsl_message = 'PSE', enqueue_print = false } = req.body;
+    const { log_ids, direction, mode = 'multi', year = new Date().getFullYear(), initial_status = 'pending', processed_at = null, qsl_message = 'PSE', enqueue_print = false } = req.body;
 
     if (!log_ids || !Array.isArray(log_ids) || log_ids.length === 0) {
       return res.status(400).json({ success: false, error: 'Invalid log_ids' });
@@ -51,8 +52,23 @@ router.post('/generate', (req, res) => {
       return res.status(400).json({ success: false, error: 'Invalid direction' });
     }
 
+    const completedStatus = direction === 'TC' ? 'out_stock' : 'in_stock';
+    if (!['pending', completedStatus].includes(initial_status)) {
+      return res.status(400).json({ success: false, error: `该方向只允许 pending 或 ${completedStatus} 状态` });
+    }
+    let backfillTimestamp = null;
+    if (initial_status !== 'pending') {
+      try {
+        backfillTimestamp = normalizeInventoryTimestamp(year, processed_at);
+      } catch (error) {
+        return res.status(400).json({ success: false, error: error.message });
+      }
+    }
+
     const generatedCards = [];
     const now = dayjs().format('YYYY-MM-DD HH:mm:ss');
+    const createdAt = backfillTimestamp?.created_at || now;
+    const cardStatus = initial_status;
 
     if (mode === 'single') {
       // 单卡模式：所有日志共用一个卡号
@@ -60,18 +76,18 @@ router.post('/generate', (req, res) => {
       
       // 插入卡片
       db.prepare(`
-        INSERT INTO qsl_cards (qsl_id, direction, status, created_at)
-        VALUES (?, ?, 'pending', ?)
-      `).run(qslId, direction, now);
+        INSERT INTO qsl_cards (qsl_id, direction, status, processed_at, created_at)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(qslId, direction, cardStatus, backfillTimestamp?.timestamp || null, createdAt);
 
       // 关联所有日志
       const linkStmt = db.prepare('INSERT INTO qsl_log_link (qsl_id, log_id) VALUES (?, ?)');
       log_ids.forEach(logId => linkStmt.run(qslId, logId));
 
       // 更新日志状态
-      updateLogStatus(log_ids, direction);
+      updateLogStatus(log_ids, direction, backfillTimestamp?.date || null);
 
-      generatedCards.push({ qsl_id: qslId, log_ids });
+      generatedCards.push({ qsl_id: qslId, log_ids, status: cardStatus, processed_at: backfillTimestamp?.timestamp || null });
 
     } else {
       // 多卡模式：每条日志一个卡号
@@ -80,17 +96,17 @@ router.post('/generate', (req, res) => {
         
         // 插入卡片
         db.prepare(`
-          INSERT INTO qsl_cards (qsl_id, direction, status, created_at)
-          VALUES (?, ?, 'pending', ?)
-        `).run(qslId, direction, now);
+          INSERT INTO qsl_cards (qsl_id, direction, status, processed_at, created_at)
+          VALUES (?, ?, ?, ?, ?)
+        `).run(qslId, direction, cardStatus, backfillTimestamp?.timestamp || null, createdAt);
 
         // 关联日志
         db.prepare('INSERT INTO qsl_log_link (qsl_id, log_id) VALUES (?, ?)').run(qslId, logId);
 
         // 更新日志状态
-        updateLogStatus([logId], direction);
+        updateLogStatus([logId], direction, backfillTimestamp?.date || null);
 
-        generatedCards.push({ qsl_id: qslId, log_ids: [logId] });
+        generatedCards.push({ qsl_id: qslId, log_ids: [logId], status: cardStatus, processed_at: backfillTimestamp?.timestamp || null });
       });
     }
 
@@ -431,6 +447,7 @@ router.post('/scan', (req, res) => {
     }
 
     const currentDate = dayjs().format('YYYYMMDD');
+    const processedAt = dayjs().format('YYYY-MM-DD HH:mm:ss');
     const direction = card.direction;
 
     // 确定更新字段
@@ -476,9 +493,9 @@ router.post('/scan', (req, res) => {
     // 更新卡片状态
     db.prepare(`
       UPDATE qsl_cards 
-      SET status = ?, updated_at = CURRENT_TIMESTAMP
+      SET status = ?, processed_at = ?, updated_at = CURRENT_TIMESTAMP
       WHERE qsl_id = ?
-    `).run(newStatus, qsl_id);
+    `).run(newStatus, processedAt, qsl_id);
 
     const actionText = direction === 'TC' ? '已出库' : '已入库';
 
@@ -490,6 +507,7 @@ router.post('/scan', (req, res) => {
         direction,
         status: newStatus,
         date: currentDate,
+        processed_at: processedAt,
         updated_logs: logIds.length,
         callsign: callsign, // 对方呼号
         station_callsign: stationCallsign, // 我方呼号
@@ -586,12 +604,20 @@ router.get('/:qsl_id', (req, res) => {
 /**
  * 更新日志的 QSL 状态
  */
-function updateLogStatus(logIds, direction) {
+function updateLogStatus(logIds, direction, processedDate = null) {
   const statusField = direction === 'TC' ? 'qsl_sent' : 'qsl_rcvd';
+  const dateField = direction === 'TC' ? 'qsl_sent_date' : 'qsl_rcvd_date';
   const placeholders = logIds.map(() => '?').join(',');
-  
+  if (processedDate) {
+    db.prepare(`
+      UPDATE logs
+      SET ${statusField} = 'Y', ${dateField} = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id IN (${placeholders})
+    `).run(processedDate, ...logIds);
+    return;
+  }
   db.prepare(`
-    UPDATE logs 
+    UPDATE logs
     SET ${statusField} = 'Y', updated_at = CURRENT_TIMESTAMP
     WHERE id IN (${placeholders})
   `).run(...logIds);

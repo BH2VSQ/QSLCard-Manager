@@ -17,7 +17,8 @@
     "pm2:logs": "pm2 logs qsl-manager",
     "pm2:status": "pm2 status",
     "test:search": "node --test test/search-pattern.test.js",
-    "test:qsl-year": "node --test test/qsl-year.test.js"
+    "test:qsl-year": "node --test test/qsl-year.test.js",
+    "test:qsl-backfill": "node --test test/qsl-backfill.test.js"
   },
   "keywords": [
     "qsl",

@@ -26,7 +26,7 @@ const MAIN_ENTITIES = new Set(['logs', 'qsl_cards', 'qsl_log_link', 'callsigns']
 const ADDRESS_ENTITIES = new Set(['addresses', 'sender_default']);
 const COLUMNS = {
   logs: ['id', 'sort_id', 'my_callsign', 'station_callsign', 'qso_date', 'time_on', 'time_off', 'band', 'band_rx', 'freq', 'freq_rx', 'mode', 'submode', 'rst_sent', 'rst_rcvd', 'tx_pwr', 'comment', 'notes', 'adif_blob', 'qsl_sent', 'qsl_rcvd', 'qsl_sent_date', 'qsl_rcvd_date', 'sat_name', 'sat_mode', 'prop_mode', 'my_gridsquare', 'gridsquare', 'repeater_callsign', 'repeater_location', 'uplink_freq', 'downlink_freq', 'created_at', 'updated_at'],
-  qsl_cards: ['qsl_id', 'direction', 'status', 'created_at', 'updated_at'],
+  qsl_cards: ['qsl_id', 'direction', 'status', 'processed_at', 'created_at', 'updated_at'],
   qsl_log_link: ['qsl_id', 'log_id'],
   callsigns: ['callsign'],
   addresses: ['callsign', 'name', 'phone', 'postal_code', 'country', 'address', 'created_at', 'updated_at'],
@@ -146,6 +146,7 @@ function applyScan(payload) {
   if (!/^\d{8}$/.test(date)) throw new Error('Invalid scan date; expected YYYYMMDD');
   const dateField = direction === 'TC' ? 'qsl_sent_date' : 'qsl_rcvd_date';
   const status = direction === 'TC' ? 'out_stock' : 'in_stock';
+  const processedAt = String(payload.processed_at || `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6, 8)} 08:00:00`);
   const logs = db.prepare('SELECT log_id FROM qsl_log_link WHERE qsl_id = ?').all(qslId);
   const logIds = logs.map(row => Number(row.log_id));
   if (!logIds.length) throw new Error(`No associated logs found for ${qslId}`);
@@ -156,7 +157,8 @@ function applyScan(payload) {
   if (!latest || String(latest) <= date) {
     db.prepare(`UPDATE logs SET ${dateField} = ?, updated_at = CURRENT_TIMESTAMP WHERE id IN (${placeholders})`)
       .run(date, ...logIds);
-    db.prepare('UPDATE qsl_cards SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE qsl_id = ?').run(status, qslId);
+    db.prepare('UPDATE qsl_cards SET status = ?, processed_at = ?, updated_at = CURRENT_TIMESTAMP WHERE qsl_id = ?')
+      .run(status, processedAt, qslId);
   }
 }
 
