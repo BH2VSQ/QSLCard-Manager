@@ -22,13 +22,14 @@ function normalizeRowTimestamps(row) {
   }
   return normalized;
 }
-const MAIN_ENTITIES = new Set(['logs', 'qsl_cards', 'qsl_log_link', 'callsigns']);
+const MAIN_ENTITIES = new Set(['logs', 'qsl_cards', 'qsl_log_link', 'callsigns', 'notes']);
 const ADDRESS_ENTITIES = new Set(['addresses', 'sender_default']);
 const COLUMNS = {
   logs: ['id', 'sort_id', 'my_callsign', 'station_callsign', 'qso_date', 'time_on', 'time_off', 'band', 'band_rx', 'freq', 'freq_rx', 'mode', 'submode', 'rst_sent', 'rst_rcvd', 'tx_pwr', 'comment', 'notes', 'adif_blob', 'qsl_sent', 'qsl_rcvd', 'qsl_sent_date', 'qsl_rcvd_date', 'sat_name', 'sat_mode', 'prop_mode', 'my_gridsquare', 'gridsquare', 'repeater_callsign', 'repeater_location', 'uplink_freq', 'downlink_freq', 'created_at', 'updated_at'],
   qsl_cards: ['qsl_id', 'direction', 'status', 'processed_at', 'created_at', 'updated_at'],
   qsl_log_link: ['qsl_id', 'log_id'],
   callsigns: ['callsign'],
+  notes: ['id', 'title', 'content', 'created_at', 'updated_at'],
   addresses: ['callsign', 'name', 'phone', 'postal_code', 'country', 'address', 'created_at', 'updated_at'],
   sender_default: ['id', 'name', 'phone', 'address', 'postal_code', 'country', 'updated_at'],
 };
@@ -53,7 +54,7 @@ function upsert(entity, payload, basePayload = null) {
     return;
   }
 
-  const keys = { logs: 'id', qsl_cards: 'qsl_id', callsigns: 'callsign', addresses: 'callsign', sender_default: 'id' };
+  const keys = { logs: 'id', qsl_cards: 'qsl_id', callsigns: 'callsign', notes: 'id', addresses: 'callsign', sender_default: 'id' };
   const key = keys[entity];
   const target = ADDRESS_ENTITIES.has(entity) ? addressDb : db;
   if (!key || clean[key] == null) throw new Error(`Missing key for ${entity}`);
@@ -122,7 +123,7 @@ function remove(entity, payload) {
     db.prepare('DELETE FROM qsl_log_link WHERE qsl_id = ? AND log_id = ?').run(payload.qsl_id, payload.log_id);
     return;
   }
-  const keys = { logs: 'id', qsl_cards: 'qsl_id', callsigns: 'callsign', addresses: 'callsign', sender_default: 'id' };
+  const keys = { logs: 'id', qsl_cards: 'qsl_id', callsigns: 'callsign', notes: 'id', addresses: 'callsign', sender_default: 'id' };
   const key = keys[entity];
   if (!key) throw new Error(`Unsupported delete entity: ${entity}`);
   const target = ADDRESS_ENTITIES.has(entity) ? addressDb : db;
@@ -185,11 +186,11 @@ function readEntity(entity, recordId) {
     const [qslId, logId] = String(recordId).split(':');
     return db.prepare('SELECT qsl_id, log_id FROM qsl_log_link WHERE qsl_id = ? AND log_id = ?').get(qslId, Number(logId)) || null;
   }
-  const keys = { logs: 'id', qsl_cards: 'qsl_id', callsigns: 'callsign', addresses: 'callsign', sender_default: 'id' };
+  const keys = { logs: 'id', qsl_cards: 'qsl_id', callsigns: 'callsign', notes: 'id', addresses: 'callsign', sender_default: 'id' };
   const key = keys[entity];
   if (!key) return null;
   const target = ADDRESS_ENTITIES.has(entity) ? addressDb : db;
-  const data = target.prepare(`SELECT * FROM ${entity} WHERE ${key} = ?`).get(key === 'id' ? Number(recordId) : recordId) || null;
+  const data = target.prepare(`SELECT * FROM ${entity} WHERE ${key} = ?`).get(entity === 'logs' ? Number(recordId) : recordId) || null;
   return normalizeRowTimestamps(data);
 }
 
@@ -203,6 +204,7 @@ function snapshot() {
     qsl_cards: cards.map(normalizeRowTimestamps),
     qsl_log_link: db.prepare('SELECT qsl_id, log_id FROM qsl_log_link').all(),
     callsigns: db.prepare('SELECT * FROM callsigns ORDER BY callsign').all(),
+    notes: db.prepare('SELECT * FROM notes ORDER BY updated_at DESC, id').all().map(normalizeRowTimestamps),
     addresses: addressDb.prepare('SELECT * FROM addresses ORDER BY callsign').all().map(normalizeRowTimestamps),
     sender_default: normalizeRowTimestamps(addressDb.prepare('SELECT * FROM sender_default WHERE id = 1').get() || null),
     // These two entities are part of the portable database format too. They
@@ -211,7 +213,7 @@ function snapshot() {
     print_queue: db.prepare('SELECT id, client_job_id, payload, created_at FROM print_queue ORDER BY id').all(),
   };
   const recordCounts = Object.fromEntries(
-    ['logs', 'qsl_cards', 'qsl_log_link', 'callsigns', 'addresses', 'qsl_serial_counter', 'print_queue']
+    ['logs', 'qsl_cards', 'qsl_log_link', 'callsigns', 'notes', 'addresses', 'qsl_serial_counter', 'print_queue']
       .map(entity => [entity, data[entity].length]),
   );
   recordCounts.sender_default = data.sender_default ? 1 : 0;
@@ -298,7 +300,7 @@ router.post('/', (req, res) => {
       }
     }
 
-    const mainPull = pullChanges(db, cursors.main, ['logs', 'qsl_cards', 'qsl_log_link', 'callsigns']);
+    const mainPull = pullChanges(db, cursors.main, ['logs', 'qsl_cards', 'qsl_log_link', 'callsigns', 'notes']);
     const addressPull = pullChanges(addressDb, cursors.address, ['addresses', 'sender_default']);
     const response = {
       success: true,

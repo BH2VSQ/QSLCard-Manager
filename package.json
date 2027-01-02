@@ -1,6 +1,6 @@
 {
   "name": "qsl-manager-web",
-  "version": "2.1.3",
+  "version": "2.1.1",
   "description": "QSL Card Manager - Web Application (Migrated from Python)",
   "type": "module",
   "scripts": {
@@ -20,7 +20,8 @@
     "test:qsl-year": "node --test test/qsl-year.test.js",
     "test:qsl-backfill": "node --test test/qsl-backfill.test.js",
     "test:qsl-query-url": "node --test test/qsl-query-url.test.js",
-    "test:portable-settings": "node --test test/portable-settings.test.js"
+    "test:portable-settings": "node --test test/portable-settings.test.js",
+    "test:notes-sync-pack": "node --test test/notes-sync-pack-contract.test.js"
   },
   "keywords": [
     "qsl",

@@ -173,6 +173,15 @@ function createMainSchema() {
  */
 function ensureMainSchema() {
   mainDb.run(`
+    CREATE TABLE IF NOT EXISTS notes (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL DEFAULT '',
+      content TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  mainDb.run(`
     CREATE TABLE IF NOT EXISTS qsl_serial_counter (
       year TEXT NOT NULL,
       direction TEXT NOT NULL,
@@ -315,6 +324,7 @@ function ensureSyncSchema(database, scope) {
     ['logs', 'id'],
     ['qsl_cards', 'qsl_id'],
     ['callsigns', 'callsign'],
+    ['notes', 'id'],
   ] : [
     ['addresses', 'callsign'],
     ['sender_default', 'id'],

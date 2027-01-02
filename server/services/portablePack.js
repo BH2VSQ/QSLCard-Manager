@@ -14,6 +14,7 @@ const ENTITY_NAMES = [
   'qsl_cards',
   'qsl_log_link',
   'callsigns',
+  'notes',
   'addresses',
   'sender_default',
   'qsl_serial_counter',
@@ -25,13 +26,14 @@ const MAIN_COLUMNS = {
   qsl_cards: ['qsl_id', 'direction', 'status', 'processed_at', 'created_at', 'updated_at'],
   qsl_log_link: ['qsl_id', 'log_id'],
   callsigns: ['callsign'],
+  notes: ['id', 'title', 'content', 'created_at', 'updated_at'],
 };
 const ADDRESS_COLUMNS = {
   addresses: ['callsign', 'name', 'phone', 'address', 'postal_code', 'country', 'created_at', 'updated_at'],
   sender_default: ['id', 'name', 'phone', 'address', 'postal_code', 'country', 'updated_at'],
 };
 const KEYS = {
-  logs: 'id', qsl_cards: 'qsl_id', callsigns: 'callsign',
+  logs: 'id', qsl_cards: 'qsl_id', callsigns: 'callsign', notes: 'id',
   addresses: 'callsign', sender_default: 'id',
 };
 
@@ -128,12 +130,18 @@ export function decodePortablePack(buffer) {
   if (document.scope === 'complete' && document.source.platform !== 'web') {
     throw new Error('Only a web-server backup can declare a complete database snapshot');
   }
-  if (!Array.isArray(document.manifest?.entities) || ENTITY_NAMES.some(name => !document.manifest.entities.includes(name)) ||
-      !document.manifest.record_counts || typeof document.manifest.record_counts !== 'object') {
+  const manifestEntities = new Set(Array.isArray(document.manifest?.entities) ? document.manifest.entities : []);
+  const requiredEntities = ENTITY_NAMES.filter(name => name !== 'notes');
+  if (requiredEntities.some(name => !manifestEntities.has(name)) ||
+      !document.manifest?.record_counts || typeof document.manifest.record_counts !== 'object') {
     throw new Error('The .pack manifest is missing required entities or record counts');
   }
   const decoded = {};
   for (const name of ENTITY_NAMES) {
+    if (name === 'notes' && !manifestEntities.has('notes')) {
+      decoded[name] = []; // Backward-compatible import of v2 packs created before notes existed.
+      continue;
+    }
     decoded[name] = decodeEntity(document.data?.[name], name);
     if (Number(document.manifest.record_counts[name]) !== decoded[name].length) {
       throw new Error(`${name} record count does not match the .pack manifest`);
@@ -320,6 +328,7 @@ export function exportPortableData({ theme = null } = {}) {
     qsl_cards: db.prepare('SELECT * FROM qsl_cards ORDER BY qsl_id').all(),
     qsl_log_link: db.prepare('SELECT qsl_id, log_id FROM qsl_log_link ORDER BY qsl_id, log_id').all(),
     callsigns: db.prepare('SELECT * FROM callsigns ORDER BY callsign').all(),
+    notes: db.prepare('SELECT * FROM notes ORDER BY updated_at DESC, id').all(),
     qsl_serial_counter: db.prepare('SELECT year, direction, last_serial FROM qsl_serial_counter ORDER BY year, direction').all(),
     print_queue: db.prepare('SELECT client_job_id, payload, created_at FROM print_queue ORDER BY id').all()
       .map(row => normalizePrintQueueRow({ ...row, delivery_state: 'server_pending' })).filter(Boolean),
@@ -359,11 +368,11 @@ export function importPortableData(decodedPack) {
   const addressPendingEntities = new Set(Object.keys(ADDRESS_COLUMNS));
   const applyMain = () => {
     if (completeRestore) {
-      for (const table of ['qsl_log_link', 'qsl_cards', 'logs', 'callsigns', 'qsl_serial_counter', 'print_queue']) {
+      for (const table of ['qsl_log_link', 'qsl_cards', 'logs', 'callsigns', 'notes', 'qsl_serial_counter', 'print_queue']) {
         db.prepare(`DELETE FROM ${table}`).run();
       }
     }
-    for (const entity of ['logs', 'qsl_cards', 'callsigns']) {
+    for (const entity of ['logs', 'qsl_cards', 'callsigns', 'notes']) {
       for (const row of data[entity]) {
         if (sourceIsMobile && isPendingRecord(entity, row, pendingChanges)) continue;
         upsertBusinessRow(entity, row);
