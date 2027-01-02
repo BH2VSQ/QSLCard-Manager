@@ -49,18 +49,21 @@ const LogManagement = () => {
     callsign: '',
     mode: '',
     qsl_id: '',
+    start_date: '',
+    end_date: '',
   });
 
-  // 生成卡片选项（生成模式 + PSE/TNX 标签文字）
+  // 生成卡片选项（仅配置编号分配方式）
   const [generateModal, setGenerateModal] = useState({
     open: false,
     direction: 'RC',
     logIds: [],
   });
+  const [mergeModal, setMergeModal] = useState({ open: false, qsl_id: '', direction: 'RC' });
+  const [mergeLoading, setMergeLoading] = useState(false);
   const [genMode, setGenMode] = useState('multi');
-  const [genQslMessage, setGenQslMessage] = useState('PSE');
 
-  // 补打标签时的 PSE/TNX 选择
+  // 打印标签时的 PSE/TNX 选择
   const [qslMessageModal, setQslMessageModal] = useState({
     open: false,
     resolve: null,
@@ -111,6 +114,8 @@ const LogManagement = () => {
         station_callsign: filters.callsign,
         mode: filters.mode === '全部模式' ? '' : filters.mode,
         qsl_id: filters.qsl_id,
+        start_date: filters.start_date,
+        end_date: filters.end_date,
       };
 
       const response = await logsApi.getList(params);
@@ -144,6 +149,8 @@ const LogManagement = () => {
       callsign: '',
       mode: '',
       qsl_id: '',
+      start_date: '',
+      end_date: '',
     });
     setPagination((prev) => ({ ...prev, current: 1 }));
   };
@@ -279,6 +286,29 @@ const LogManagement = () => {
     }
   };
 
+  const handleMergeSelected = async () => {
+    const qslId = mergeModal.qsl_id.trim().toUpperCase();
+    if (!qslId) {
+      message.warning('请输入已有 QSL 编号');
+      return;
+    }
+    if (selectedRowKeys.length === 0) return;
+    try {
+      setMergeLoading(true);
+      const response = await qslApi.mergeLogs({ qsl_id: qslId, log_ids: selectedRowKeys, direction: mergeModal.direction });
+      if (response.success) {
+        message.success(`已将 ${response.data?.merged_count ?? selectedRowKeys.length} 条日志合并到 ${qslId}`);
+        setSelectedRowKeys([]);
+        setMergeModal({ open: false, qsl_id: '', direction: 'RC' });
+        fetchLogs();
+      }
+    } catch (error) {
+      message.error(error.response?.data?.error || error.message || '合并日志失败');
+    } finally {
+      setMergeLoading(false);
+    }
+  };
+
   const handleGenerateQsl = async (direction) => {
     if (selectedRowKeys.length === 0) {
       message.warning('请先选择要处理的日志');
@@ -320,9 +350,8 @@ const LogManagement = () => {
         return;
       }
 
-      // 弹出选项对话框：生成模式（多条时）+ 标签文字（PSE/TNX）
+      // 弹出选项对话框：仅设置多条日志的编号分配方式
       setGenMode('multi');
-      setGenQslMessage('PSE');
       setGenerateModal({ open: true, direction, logIds: logsToProcess });
     } catch (error) {
       setLoading(false);
@@ -340,12 +369,12 @@ const LogManagement = () => {
         log_ids: logIds,
         direction,
         mode,
-        qsl_message: genQslMessage,
+        enqueue_print: false,
       });
 
       if (response.success) {
         const count = response.data.length || logIds.length;
-        message.success(`成功为 ${count} 条日志生成卡片`);
+        message.success(`成功为 ${count} 条日志分配 QSL 编号。需要打印时请在卡片管理中选择任务加入打印队列。`);
         setSelectedRowKeys([]);
         fetchLogs();
       }
@@ -360,12 +389,12 @@ const LogManagement = () => {
 
   const handleReprint = async () => {
     if (selectedRowKeys.length === 0) {
-      message.warning('请勾选一个日志进行标签补打');
+      message.warning('请勾选一个日志进行打印');
       return;
     }
 
     if (selectedRowKeys.length > 1) {
-      message.warning('请一次只选择一个日志进行标签补打');
+      message.warning('请一次只选择一个日志进行打印');
       return;
     }
 
@@ -376,7 +405,7 @@ const LogManagement = () => {
       if (response.success && response.data.qsl_cards && response.data.qsl_cards.length > 0) {
         const cards = response.data.qsl_cards;
 
-        // 如果只有一张卡，直接补打
+        // 如果只有一张卡，直接打印
         if (cards.length === 1) {
           const card = cards[0];
           // 只有发卡(TC)标签才需要选择 PSE/TNX
@@ -396,7 +425,7 @@ const LogManagement = () => {
         } else {
           // 多张卡，让用户选择
           Modal.confirm({
-            title: '选择要补打的标签',
+            title: '选择要打印的标签',
             content: (
               <div>
                 {cards.map(card => (
@@ -622,6 +651,22 @@ const LogManagement = () => {
               style={{ width: 200 }}
               allowClear
             />
+            <Input
+              type="date"
+              aria-label="开始日期"
+              value={filters.start_date}
+              onChange={(e) => handleFilterChange('start_date', e.target.value)}
+              style={{ width: 155 }}
+              title="开始日期"
+            />
+            <Input
+              type="date"
+              aria-label="结束日期"
+              value={filters.end_date}
+              onChange={(e) => handleFilterChange('end_date', e.target.value)}
+              style={{ width: 155 }}
+              title="结束日期"
+            />
             <Select
               placeholder="通联模式"
               value={filters.mode || '全部模式'}
@@ -678,7 +723,7 @@ const LogManagement = () => {
             onClick={handleReprint}
             disabled={selectedRowKeys.length === 0}
           >
-            补打标签
+            打印
           </Button>
           <Button
             icon={<DisconnectOutlined />}
@@ -686,6 +731,13 @@ const LogManagement = () => {
             disabled={selectedRowKeys.length === 0}
           >
             回收卡号
+          </Button>
+          <Button
+            icon={<MergeCellsOutlined />}
+            onClick={() => setMergeModal({ open: true, qsl_id: '', direction: 'RC' })}
+            disabled={selectedRowKeys.length === 0}
+          >
+            合并到已有编号
           </Button>
           <Button
             danger
@@ -736,7 +788,33 @@ const LogManagement = () => {
         />
       </Card>
 
-      {/* 生成卡片选项对话框（生成模式 + 标签文字 PSE/TNX） */}
+      <Modal
+        title="合并日志到已有 QSL 编号"
+        open={mergeModal.open}
+        confirmLoading={mergeLoading}
+        onCancel={() => setMergeModal({ open: false, qsl_id: '', direction: 'RC' })}
+        onOk={handleMergeSelected}
+        okText="合并日志"
+        cancelText="取消"
+      >
+        <Space direction="vertical" style={{ width: '100%' }}>
+          <div>将选中的 {selectedRowKeys.length} 条未关联日志合并到已有卡片。</div>
+          <Select
+            value={mergeModal.direction}
+            style={{ width: '100%' }}
+            options={[{ value: 'RC', label: '收卡编号（RC）' }, { value: 'TC', label: '发卡编号（TC）' }]}
+            onChange={(direction) => setMergeModal((prev) => ({ ...prev, direction }))}
+          />
+          <Input
+            value={mergeModal.qsl_id}
+            onChange={(e) => setMergeModal((prev) => ({ ...prev, qsl_id: e.target.value }))}
+            placeholder="输入完整 QSL 编号"
+            onPressEnter={handleMergeSelected}
+          />
+        </Space>
+      </Modal>
+
+      {/* 生成卡片选项对话框（编号分配方式） */}
       <Modal
         title="生成 QSL 卡片"
         open={generateModal.open}
@@ -755,19 +833,10 @@ const LogManagement = () => {
               </Radio.Group>
             </div>
           )}
-          {generateModal.direction === 'TC' && (
-            <div>
-              <div style={{ marginBottom: 8 }}>标签文字：</div>
-              <Radio.Group value={genQslMessage} onChange={(e) => setGenQslMessage(e.target.value)}>
-                <Radio value="PSE">PSE QSL</Radio>
-                <Radio value="TNX">QSL TNX</Radio>
-              </Radio.Group>
-            </div>
-          )}
         </Space>
       </Modal>
 
-      {/* 补打标签文字选择（PSE/TNX） */}
+      {/* 打印标签文字选择（PSE/TNX） */}
       <Modal
         title="标签文字"
         open={qslMessageModal.open}

@@ -15,7 +15,7 @@ export const generateQSLPrintHTML = async (qslId, logs, layout, qslMessage = 'PS
     if (layout === 1) {
       return await generateLayout1HTML(qslId, logs, qslMessage);
     } else {
-      return await generateLayout2HTML(qslId);
+      return await generateLayout2HTML(qslId, logs);
     }
   } catch (error) {
     console.error('Error generating QSL HTML:', error);
@@ -435,81 +435,52 @@ function getAddressLabelCSS() {
  */
 async function generateLayout1HTML(qslId, logs, qslMessage = 'PSE') {
   try {
-    // 按每页4条日志分组 - 完全按照Python逻辑
-    const logsPerPage = 4;
-    const logChunks = [];
-    for (let i = 0; i < logs.length; i += logsPerPage) {
-      logChunks.push(logs.slice(i, i + logsPerPage));
+    // A single QSL number can contain QSOs for multiple stations. Never place
+    // different station callsigns on the same physical label.
+    const groups = new Map();
+    for (const log of Array.isArray(logs) ? logs : []) {
+      const key = String(log.station_callsign || '').trim().toUpperCase() || '(空呼号)';
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(log);
     }
+    if (groups.size === 0) groups.set('(空呼号)', []);
 
     let pagesHTML = '';
-
-    // 生成QSO数据页（每页4条日志）
-    for (let pageIndex = 0; pageIndex < logChunks.length; pageIndex++) {
-      const chunk = logChunks[pageIndex];
-      const firstLog = chunk[0] || {};
-      const toRadio = firstLog.station_callsign || '';
-
-      // 为每页生成QR码 - 按照Python规格
-      let qrDataUrl;
-      try {
-        qrDataUrl = await QRCode.toDataURL(qslId, {
-          errorCorrectionLevel: 'H', // QR_ERROR_CORRECTION
-          width: 200, // 对应Python QR_BOX_SIZE
-          margin: 0,   // QR_BORDER
-          color: {
-            dark: '#000000',
-            light: '#FFFFFF'
-          }
-        });
-        console.log(`Generated QR code for ${qslId}, data URL length: ${qrDataUrl.length}`);
-      } catch (qrError) {
-        console.error('QR code generation error:', qrError);
-        // 生成备用QR码
-        qrDataUrl = 'data:image/svg+xml;base64,' + Buffer.from(`
-          <svg width="200" height="200" xmlns="http://www.w3.org/2000/svg">
-            <rect width="200" height="200" fill="black"/>
-            <text x="100" y="100" text-anchor="middle" fill="white" font-size="12">${qslId}</text>
-          </svg>
-        `).toString('base64');
+    let pageCount = 0;
+    for (const [callsign, stationLogs] of groups) {
+      const logsPerPage = 4;
+      const chunks = [];
+      for (let i = 0; i < stationLogs.length; i += logsPerPage) {
+        chunks.push(stationLogs.slice(i, i + logsPerPage));
       }
 
+      for (let pageIndex = 0; pageIndex < chunks.length; pageIndex++) {
+        const chunk = chunks[pageIndex];
+        const toRadio = escapePrintText(callsign === '(空呼号)' ? '' : callsign);
+        const qrDataUrl = await QRCode.toDataURL(qslId, {
+          errorCorrectionLevel: 'H', width: 200, margin: 0,
+          color: { dark: '#000000', light: '#FFFFFF' },
+        });
+        pagesHTML += `
+          <div class="qsl-page" ${pageCount++ > 0 ? 'style="page-break-before: always;"' : ''}>
+            ${generateQSODataPageHTML(toRadio, chunk, qslId, qrDataUrl, qslMessage)}
+          </div>
+        `;
+      }
+
+      // Keep the standalone QR page adjacent to the QSO pages for this callsign.
+      const finalQrDataUrl = await QRCode.toDataURL(qslId, {
+        errorCorrectionLevel: 'H', width: 300, margin: 0,
+        color: { dark: '#000000', light: '#FFFFFF' },
+      });
+      const visibleCallsign = callsign === '(空呼号)' ? '' : escapePrintText(callsign);
       pagesHTML += `
-        <div class="qsl-page" ${pageIndex > 0 ? 'style="page-break-before: always;"' : ''}>
-          ${generateQSODataPageHTML(toRadio, chunk, qslId, qrDataUrl, qslMessage)}
+        <div class="qsl-page qr-page" ${pageCount++ > 0 ? 'style="page-break-before: always;"' : ''}>
+          ${visibleCallsign ? `<div class="qsl-callsign">To Radio: ${visibleCallsign}</div>` : ''}
+          ${generateFinalQRPageHTML(qslId, finalQrDataUrl)}
         </div>
       `;
     }
-
-    // 添加最后的QR码页 - 按照Python第二部分逻辑
-    let finalQrDataUrl;
-    try {
-      finalQrDataUrl = await QRCode.toDataURL(qslId, {
-        errorCorrectionLevel: 'H',
-        width: 300, // 缩小尺寸对应25mm QR码
-        margin: 0,
-        color: {
-          dark: '#000000',
-          light: '#FFFFFF'
-        }
-      });
-      console.log(`Generated final QR code for ${qslId}, data URL length: ${finalQrDataUrl.length}`);
-    } catch (qrError) {
-      console.error('Final QR code generation error:', qrError);
-      // 生成备用QR码
-      finalQrDataUrl = 'data:image/svg+xml;base64,' + Buffer.from(`
-        <svg width="300" height="300" xmlns="http://www.w3.org/2000/svg">
-          <rect width="300" height="300" fill="black"/>
-          <text x="150" y="150" text-anchor="middle" fill="white" font-size="18">${qslId}</text>
-        </svg>
-      `).toString('base64');
-    }
-
-    pagesHTML += `
-      <div class="qsl-page qr-page" style="page-break-before: always;">
-        ${generateFinalQRPageHTML(qslId, finalQrDataUrl)}
-      </div>
-    `;
 
     return `
       <!DOCTYPE html>
@@ -519,17 +490,22 @@ async function generateLayout1HTML(qslId, logs, qslMessage = 'PSE') {
         <title>QSL Label Layout 1 - ${qslId}</title>
         <style>
           ${getLayout1CSS()}
+          .qsl-callsign { position: absolute; top: 2mm; left: 3mm; right: 3mm; text-align: center; font: bold 8pt 'MapleMono', monospace; }
         </style>
       </head>
-      <body>
-        ${pagesHTML}
-      </body>
+      <body>${pagesHTML}</body>
       </html>
     `;
   } catch (error) {
     console.error('Error in generateLayout1HTML:', error);
     throw error;
   }
+}
+
+function escapePrintText(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[character]);
 }
 
 /**
@@ -649,13 +625,13 @@ function generateQSORowsHTML(logs) {
     let infoText = '';
     
     if (log.comment) {
-      commentText = `备注: ${log.comment.toString().substring(0, 25)}`;
+      commentText = `备注: ${escapePrintText(log.comment.toString().substring(0, 25))}`;
     }
     
     if (log.sat_name) {
-      infoText = `Satellite: via ${log.sat_name}`;
+      infoText = `Satellite: via ${escapePrintText(log.sat_name)}`;
     } else if (log.mode === 'EYEBALL') {
-      infoText = `Type: ${log.submode || ''}`;
+      infoText = `Type: ${escapePrintText(log.submode || '')}`;
     }
 
     // 检测长文本并应用样式
@@ -892,20 +868,33 @@ function getLayout1CSS() {
       font-family: 'MapleMono', 'ChineseFont', monospace;
       font-size: 6pt;
       display: flex;
-      gap: 3mm;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 1mm;
       width: 100%;
-      overflow: visible;
+      max-width: 100%;
+      min-width: 0;
+      overflow: hidden;
+      white-space: nowrap;
+      text-align: left;
+    }
+
+    .comment,
+    .info {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
       white-space: nowrap;
     }
-    
+
     .comment {
       color: #333;
-      flex-shrink: 0;
+      flex: 0 1 auto;
     }
-    
+
     .info {
       color: #666;
-      flex-shrink: 1;
+      flex: 1 1 auto;
     }
     
     /* 行分隔线 - 精确位置 */
@@ -995,7 +984,7 @@ function getLayout1CSS() {
  * 生成Layout 2 HTML - 按照Python generate_layout_2实现
  * 仅生成QSL ID二维码页
  */
-async function generateLayout2HTML(qslId) {
+async function generateLayout2HTML(qslId, logs = []) {
   try {
     // 生成二维码 - 按照Python规格，但使用较小尺寸
     let qrDataUrl;
@@ -1021,6 +1010,15 @@ async function generateLayout2HTML(qslId) {
       `).toString('base64');
     }
 
+    const callsigns = [...new Set((Array.isArray(logs) ? logs : [])
+      .map((log) => String(log.station_callsign || '').trim().toUpperCase() || '(空呼号)'))];
+    if (callsigns.length === 0) callsigns.push('(空呼号)');
+    const pages = callsigns.map((callsign, index) => `
+      <div class="qsl-page qr-page" ${index > 0 ? 'style="page-break-before: always;"' : ''}>
+        ${callsign !== '(空呼号)' ? `<div class="qsl-callsign">To Radio: ${escapePrintText(callsign)}</div>` : ''}
+        ${generateFinalQRPageHTML(qslId, qrDataUrl)}
+      </div>
+    `).join('');
     return `
       <!DOCTYPE html>
       <html>
@@ -1029,13 +1027,10 @@ async function generateLayout2HTML(qslId) {
         <title>QSL Label Layout 2 - ${qslId}</title>
         <style>
           ${getLayout2CSS()}
+          .qsl-callsign { position: absolute; top: 2mm; left: 3mm; right: 3mm; text-align: center; font: bold 8pt 'MapleMono', monospace; }
         </style>
       </head>
-      <body>
-        <div class="qsl-page qr-page">
-          ${generateFinalQRPageHTML(qslId, qrDataUrl)}
-        </div>
-      </body>
+      <body>${pages}</body>
       </html>
     `;
   } catch (error) {

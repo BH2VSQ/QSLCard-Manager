@@ -30,13 +30,15 @@ const CardManagement = () => {
   const [allCards, setAllCards] = useState([]); // 存储所有卡片
   const [searchText, setSearchText] = useState('');
   const [activeTab, setActiveTab] = useState('all');
+  const [selectedCardKeys, setSelectedCardKeys] = useState([]);
+  const [batchPrinting, setBatchPrinting] = useState(false);
   const [pagination, setPagination] = useState({
     current: 1,
     pageSize: 20,
     total: 0,
   });
 
-  // 补打标签时的 PSE/TNX 选择
+  // 打印标签时的 PSE/TNX 选择
   const [qslMessageModal, setQslMessageModal] = useState({
     open: false,
     resolve: null,
@@ -145,6 +147,45 @@ const CardManagement = () => {
     }
   };
 
+  const handleBatchPrint = async () => {
+    const selected = filteredCards.filter((card) => selectedCardKeys.includes(card.qsl_id));
+    if (selected.length === 0) {
+      message.warning('请先选择待打印卡片');
+      return;
+    }
+    const direction = selected[0].direction;
+    if (selected.some((card) => card.direction !== direction)) {
+      message.warning('请在同一个待出库或待入库标签页中选择卡片');
+      return;
+    }
+    let qslMessage = 'PSE';
+    if (direction === 'TC') {
+      const chosen = await promptQslMessage();
+      if (!chosen) return;
+      qslMessage = chosen;
+    }
+    setBatchPrinting(true);
+    try {
+      let count = 0;
+      for (const card of selected) {
+        const response = await printApi.addToQueue({
+          type: 'qsl_label',
+          qsl_id: card.qsl_id,
+          layout: direction === 'TC' ? 1 : 2,
+          log_ids: card.log_ids || [],
+          qsl_message: qslMessage,
+        });
+        if (response.success) count++;
+      }
+      message.success(`已将 ${count} 张卡片加入打印队列`);
+      setSelectedCardKeys([]);
+    } catch (error) {
+      message.error(error.response?.data?.error || error.message || '批量加入打印队列失败');
+    } finally {
+      setBatchPrinting(false);
+    }
+  };
+
   const showCardDetails = (record) => {
     Modal.info({
       title: `卡片详情 - ${record.qsl_id}`,
@@ -242,14 +283,14 @@ const CardManagement = () => {
               详情
             </Button>
           </Tooltip>
-          <Tooltip title="补打标签">
+          <Tooltip title="打印标签">
             <Button
               type="link"
               size="small"
               icon={<PrinterOutlined />}
               onClick={() => handleReprint(record)}
             >
-              补打
+              打印
             </Button>
           </Tooltip>
           <Popconfirm
@@ -288,6 +329,12 @@ const CardManagement = () => {
       )
     : currentCards;
 
+  const canBatchPrint = activeTab === 'pending_out' || activeTab === 'pending_in';
+  const rowSelection = canBatchPrint ? {
+    selectedRowKeys: selectedCardKeys,
+    onChange: (keys) => setSelectedCardKeys(keys),
+  } : undefined;
+
   // 计算各标签的数量（基于所有卡片）
   const tabItems = [
     {
@@ -316,13 +363,13 @@ const CardManagement = () => {
     <div>
       <Title level={2}>卡片管理</Title>
       <Text type="secondary">
-        查看和管理QSL卡片，支持补打标签和解绑释放卡号
+        查看和管理 QSL 卡片，可批量加入打印队列并解绑释放卡号
       </Text>
 
       <Card style={{ marginTop: 24 }}>
         <Tabs
           activeKey={activeTab}
-          onChange={setActiveTab}
+          onChange={(key) => { setActiveTab(key); setSelectedCardKeys([]); }}
           items={tabItems}
           style={{ marginBottom: 16 }}
         />
@@ -343,9 +390,21 @@ const CardManagement = () => {
           >
             刷新
           </Button>
+          {canBatchPrint && (
+            <Button
+              type="primary"
+              icon={<PrinterOutlined />}
+              onClick={handleBatchPrint}
+              loading={batchPrinting}
+              disabled={selectedCardKeys.length === 0}
+            >
+              加入打印队列 ({selectedCardKeys.length})
+            </Button>
+          )}
         </Space>
 
         <Table
+          rowSelection={rowSelection}
           columns={columns}
           dataSource={filteredCards}
           rowKey="qsl_id"
@@ -361,7 +420,7 @@ const CardManagement = () => {
         />
       </Card>
 
-      {/* 补打标签文字选择（PSE/TNX） */}
+      {/* 打印标签文字选择（PSE/TNX） */}
       <Modal
         title="标签文字"
         open={qslMessageModal.open}

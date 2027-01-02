@@ -98,6 +98,23 @@ function upsert(entity, payload, basePayload = null) {
   const updates = columns.filter(column => column !== key);
   const sql = `INSERT INTO ${entity} (${columns.join(', ')}) VALUES (${placeholders}) ON CONFLICT(${key}) DO UPDATE SET ${updates.map(column => `${column}=excluded.${column}`).join(', ') || `${key}=excluded.${key}`}`;
   target.prepare(sql).run(...columns.map(column => clean[column] ?? null));
+
+  // An offline phone may create a QSL number using its cached serial watermark.
+  // Advance the server watermark when that card is accepted so later server-side
+  // allocations never move the counter backwards or reuse a lower serial.
+  if (entity === 'qsl_cards') {
+    const match = /^(\d{2})(\d{6})(RC|TC)[0-9A-F]{16}$/i.exec(String(clean.qsl_id || ''));
+    if (match) {
+      const year = match[1];
+      const serial = Number(match[2]);
+      const direction = match[3].toUpperCase();
+      const current = db.prepare('SELECT last_serial FROM qsl_serial_counter WHERE year = ? AND direction = ?').get(year, direction);
+      if (!current || Number(current.last_serial || 0) < serial) {
+        db.prepare('INSERT OR REPLACE INTO qsl_serial_counter (year, direction, last_serial) VALUES (?, ?, ?)')
+          .run(year, direction, serial);
+      }
+    }
+  }
 }
 
 function remove(entity, payload) {

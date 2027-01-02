@@ -142,6 +142,8 @@ router.get('/', (req, res) => {
       mode,
       band,
       qsl_id,
+      start_date,
+      end_date,
       page = 1,
       limit = 50
     } = req.query;
@@ -177,6 +179,24 @@ router.get('/', (req, res) => {
       conditions.push('l.band = ?');
       whereParams.push(band.trim());
     }
+
+    const normalizeDateFilter = (value) => {
+      const raw = String(value || '').trim().replaceAll('-', '');
+      if (!/^\d{8}$/.test(raw)) return null;
+      const year = Number(raw.slice(0, 4));
+      const month = Number(raw.slice(4, 6));
+      const day = Number(raw.slice(6, 8));
+      const date = new Date(Date.UTC(year, month - 1, day));
+      if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+      return raw;
+    };
+    const startDate = normalizeDateFilter(start_date);
+    const endDate = normalizeDateFilter(end_date);
+    if (start_date && !startDate) return res.status(400).json({ success: false, error: 'Invalid start_date; expected YYYY-MM-DD' });
+    if (end_date && !endDate) return res.status(400).json({ success: false, error: 'Invalid end_date; expected YYYY-MM-DD' });
+    if (startDate && endDate && startDate > endDate) return res.status(400).json({ success: false, error: 'start_date must be before or equal to end_date' });
+    if (startDate) { conditions.push('l.qso_date >= ?'); whereParams.push(startDate); }
+    if (endDate) { conditions.push('l.qso_date <= ?'); whereParams.push(endDate); }
 
     // 构建主查询
     let query = `

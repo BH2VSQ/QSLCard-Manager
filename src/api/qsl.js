@@ -4,6 +4,9 @@ export const qslApi = {
   // 生成 QSL 卡片
   generate: (data) => apiClient.post('/qsl/generate', data),
 
+  // 将多条日志合并到已有 QSL 编号
+  mergeLogs: (data) => apiClient.post('/qsl/merge', data),
+
   // 获取日志关联的卡片
   getByLog: (logId) => apiClient.get(`/qsl/by-log/${logId}`),
 

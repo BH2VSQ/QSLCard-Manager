@@ -534,6 +534,27 @@ router.post('/generate/batch', async (req, res) => {
 });
 
 /**
+ * 批量移除打印队列任务
+ * DELETE /api/print/queue/batch { ids: [1, 2] }
+ */
+router.delete('/queue/batch', (req, res) => {
+  try {
+    const ids = Array.isArray(req.body?.ids)
+      ? [...new Set(req.body.ids.map(value => Number(value)).filter(value => Number.isSafeInteger(value) && value > 0))]
+      : [];
+    if (ids.length === 0) return res.status(400).json({ success: false, error: 'ids must be a non-empty array' });
+    let removedCount = 0;
+    for (const id of ids) {
+      if (removePrintQueueItem(id)) removedCount++;
+    }
+    res.json({ success: true, data: { removed_count: removedCount }, message: `Removed ${removedCount} print job(s)` });
+  } catch (error) {
+    console.error('Batch remove print queue error:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/**
  * 从队列移除
  * DELETE /api/print/queue/:id
  */

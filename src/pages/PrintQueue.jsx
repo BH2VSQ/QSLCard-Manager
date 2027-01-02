@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Table,
   Button,
@@ -9,6 +9,7 @@ import {
   Popconfirm,
   Typography,
   Modal,
+  Select,
 } from 'antd';
 import {
   DeleteOutlined,
@@ -19,6 +20,7 @@ import {
 } from '@ant-design/icons';
 import { printApi } from '../api';
 import { formatDateTime } from '../utils/formatters';
+import { printHtmlInCurrentPage } from '../utils/printFrame';
 
 const { Title, Text } = Typography;
 
@@ -26,7 +28,19 @@ const PrintQueue = () => {
   const [queue, setQueue] = useState([]);
   const [loading, setLoading] = useState(false);
   const [selectedRowKeys, setSelectedRowKeys] = useState([]);
-  const [selectedType, setSelectedType] = useState(null); // 记录当前选中的标签类型
+  const [selectedType, setSelectedType] = useState(null); // 限制同一次批量打印的任务类型
+  const [filterType, setFilterType] = useState('all');
+
+  const getQueueCategory = (item) => {
+    if (item.type === 'address_label') return 'address_label';
+    return Number(item.layout) === 1 ? 'qsl_tc' : 'qsl_rc';
+  };
+
+  const getQueueCategoryLabel = (item) => ({
+    qsl_tc: '发卡标签',
+    qsl_rc: '收卡标签',
+    address_label: '地址标签',
+  }[getQueueCategory(item)] || '未知任务');
 
   useEffect(() => {
     fetchQueue();
@@ -85,58 +99,47 @@ const PrintQueue = () => {
     }
 
     const selectedItems = queue.filter(item => selectedRowKeys.includes(item.id));
-    const itemType = selectedItems[0]?.type;
-    const typeDisplayName = itemType === 'qsl_label' ? 'QSL标签' : '地址标签';
+    const category = selectedItems[0] ? getQueueCategory(selectedItems[0]) : null;
+    if (selectedItems.some((item) => getQueueCategory(item) !== category)) {
+      message.warning('合并打印时请只选择一种任务类型。批量移除支持跨类型多选。');
+      return;
+    }
+    const typeDisplayName = category === 'qsl_tc' ? '发卡标签' : category === 'qsl_rc' ? '收卡标签' : '地址标签';
 
     Modal.confirm({
       title: `合并打印${typeDisplayName}`,
       content: `确定要将选中的 ${selectedItems.length} 个${typeDisplayName}合并打印吗？`,
       okText: '确定',
       cancelText: '取消',
-      onOk: async () => {
-        try {
-          // 使用服务器的批量HTML生成
-          const response = await fetch('/api/print/html/batch', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              queue_ids: selectedRowKeys
-            })
-          });
-          
-          if (!response.ok) {
-            throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+      // 不要让 Modal.confirm 等待整个打印过程。打印可能持续数分钟，
+      // 如果 onOk 返回未完成的 Promise，原确认框会一直覆盖后续的结果确认框。
+      // 这里启动独立任务并立即返回，让 Ant Design 先关闭当前确认框。
+      onOk: () => {
+        const queueIds = [...selectedRowKeys];
+        void (async () => {
+          try {
+            const response = await fetch('/api/print/html/batch', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ queue_ids: queueIds }),
+            });
+
+            if (!response.ok) {
+              throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+            }
+
+            const htmlContent = await response.text();
+            console.log(`Generated batch HTML content length: ${htmlContent.length}`);
+
+            await printHtmlInCurrentPage(htmlContent, { title: `${typeDisplayName}合并打印` });
+            askPrintSuccessAndRemove(queueIds, `${typeDisplayName}合并打印`);
+          } catch (error) {
+            console.error('Merge print error:', error);
+            message.error(`合并打印失败: ${error.message}`);
           }
-          
-          const htmlContent = await response.text();
-          console.log(`Generated batch HTML content length: ${htmlContent.length}`);
-          
-          // 创建打印窗口
-          const printWindow = window.open('', '_blank');
-          if (!printWindow) {
-            throw new Error('无法打开打印窗口，请检查浏览器弹窗设置');
-          }
-          
-          printWindow.document.write(htmlContent);
-          printWindow.document.close();
-          
-          // 等待内容加载完成后打印
-          printWindow.onload = () => {
-            printWindow.focus();
-            printWindow.print();
-            
-            setTimeout(() => {
-              printWindow.close();
-            }, 1000);
-          };
-          
-          message.success(`已发送${typeDisplayName}合并打印请求`);
-        } catch (error) {
-          console.error('Merge print error:', error);
-          message.error(`合并打印失败: ${error.message}`);
-        }
+        })();
       },
     });
   };
@@ -378,38 +381,54 @@ const PrintQueue = () => {
     }
   };
 
+  const askPrintSuccessAndRemove = (queueIds, taskDescription = '打印任务') => {
+    const ids = [...new Set(queueIds.map((id) => Number(id)).filter((id) => Number.isSafeInteger(id) && id > 0))];
+    if (ids.length === 0) return;
+
+    Modal.confirm({
+      title: '确认打印结果',
+      content: `浏览器打印界面已关闭。本次${taskDescription}是否已经全部成功输出？确认后将自动从打印队列移除 ${ids.length} 项任务。未成功或无法确认时，请选择保留任务。`,
+      okText: '已成功打印，移除任务',
+      cancelText: '未成功，保留任务',
+      onOk: async () => {
+        try {
+          const response = ids.length === 1
+            ? await printApi.removeFromQueue(ids[0])
+            : await printApi.batchRemoveFromQueue(ids);
+          if (!response?.success) {
+            throw new Error(response?.error || '服务器未能移除打印任务');
+          }
+
+          const removedCount = ids.length === 1
+            ? 1
+            : (response.data?.removed_count ?? ids.length);
+          message.success(`已自动移除 ${removedCount} 项已打印任务`);
+          setSelectedRowKeys((current) => current.filter((id) => !ids.includes(Number(id))));
+          setSelectedType(null);
+          await fetchQueue();
+        } catch (error) {
+          message.error(`打印任务移除失败，任务仍可能保留在队列中：${error.message}`);
+          throw error;
+        }
+      },
+      onCancel: () => message.info('已保留打印任务，可稍后重新打印'),
+    });
+  };
+
   const handlePrint = async (queueId) => {
     try {
-      // 从服务器获取完整的HTML内容
+      // 从服务器获取完整的HTML内容。
       const response = await fetch(`/api/print/html/${queueId}`);
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}: ${response.statusText}`);
       }
-      
+
       const htmlContent = await response.text();
       console.log(`Generated HTML content length: ${htmlContent.length}`);
-      
-      // 创建打印窗口
-      const printWindow = window.open('', '_blank');
-      if (!printWindow) {
-        throw new Error('无法打开打印窗口，请检查浏览器弹窗设置');
-      }
-      
-      printWindow.document.write(htmlContent);
-      printWindow.document.close();
-      
-      // 等待内容加载完成后打印
-      printWindow.onload = () => {
-        printWindow.focus();
-        printWindow.print();
-        
-        // 延迟关闭窗口
-        setTimeout(() => {
-          printWindow.close();
-        }, 1000);
-      };
-      
-      message.success('已发送打印请求');
+
+      // 等待当前页面中的打印 iframe 完成打印流程。
+      await printHtmlInCurrentPage(htmlContent, { title: `QSL 标签 ${queueId}` });
+      askPrintSuccessAndRemove([queueId], '单个标签');
     } catch (error) {
       console.error('Print error:', error);
       message.error(`打印失败: ${error.message}`);
@@ -426,6 +445,30 @@ const PrintQueue = () => {
     } catch (error) {
       message.error('移除失败');
     }
+  };
+
+  const handleBatchRemove = async () => {
+    if (selectedRowKeys.length === 0) return;
+    Modal.confirm({
+      title: '批量移除打印任务',
+      content: `确定从打印队列移除选中的 ${selectedRowKeys.length} 项吗？`,
+      okText: '移除',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: async () => {
+        try {
+          const response = await printApi.batchRemoveFromQueue(selectedRowKeys);
+          if (response.success) {
+            message.success(`已移除 ${response.data?.removed_count ?? selectedRowKeys.length} 项`);
+            setSelectedRowKeys([]);
+            setSelectedType(null);
+            fetchQueue();
+          }
+        } catch (error) {
+          message.error(error.response?.data?.error || error.message || '批量移除失败');
+        }
+      },
+    });
   };
 
   const handleClearQueue = async () => {
@@ -447,11 +490,11 @@ const PrintQueue = () => {
       dataIndex: 'type',
       key: 'type',
       width: 120,
-      render: (type) => (
-        <Tag color={type === 'qsl_label' ? 'blue' : 'green'}>
-          {type === 'qsl_label' ? 'QSL 标签' : '地址标签'}
-        </Tag>
-      ),
+      render: (_, record) => {
+        const category = getQueueCategory(record);
+        const color = category === 'qsl_tc' ? 'blue' : category === 'qsl_rc' ? 'purple' : 'green';
+        return <Tag color={color}>{getQueueCategoryLabel(record)}</Tag>;
+      },
     },
     {
       title: 'QSL ID',
@@ -554,45 +597,16 @@ const PrintQueue = () => {
   const rowSelection = {
     selectedRowKeys,
     onChange: (newSelectedRowKeys) => {
-      console.log('Selection changed:', newSelectedRowKeys);
-      
-      if (newSelectedRowKeys.length === 0) {
-        // 如果没有选中任何项目，清空类型限制
-        setSelectedRowKeys([]);
-        setSelectedType(null);
-        console.log('Cleared selection and type restriction');
-      } else {
-        // 检查新选中的项目类型
-        const newSelectedItems = queue.filter(item => newSelectedRowKeys.includes(item.id));
-        const types = [...new Set(newSelectedItems.map(item => item.type))];
-        
-        console.log('Selected items types:', types);
-        
-        if (types.length === 1) {
-          // 所有选中项目都是同一类型，允许选择
-          setSelectedRowKeys(newSelectedRowKeys);
-          setSelectedType(types[0]);
-          console.log(`Set selection type to: ${types[0]}`);
-        } else {
-          // 选中了不同类型的项目，保持原有选择不变
-          // 这种情况通常不会发生，因为getCheckboxProps会阻止
-          console.warn('Cannot select different types of items');
-        }
-      }
-    },
-    getCheckboxProps: (record) => {
-      // 如果没有选中任何项目，所有项目都可以选择
-      if (selectedType === null) {
-        return { disabled: false };
-      }
-      
-      // 如果已经选中了某种类型，只有同类型的项目可以选择
-      const isDisabled = record.type !== selectedType;
-      return {
-        disabled: isDisabled,
-      };
+      setSelectedRowKeys(newSelectedRowKeys);
+      const selectedItems = queue.filter((item) => newSelectedRowKeys.includes(item.id));
+      const categories = [...new Set(selectedItems.map(getQueueCategory))];
+      setSelectedType(categories.length === 1 ? categories[0] : categories.length > 1 ? 'mixed' : null);
     },
   };
+
+  const filteredQueue = filterType === 'all'
+    ? queue
+    : queue.filter((item) => getQueueCategory(item) === filterType);
 
   return (
     <div>
@@ -602,7 +616,7 @@ const PrintQueue = () => {
             <Title level={3} style={{ margin: 0 }}>
               打印队列
             </Title>
-            <Text type="secondary">({queue.length} 项)</Text>
+            <Text type="secondary">({filteredQueue.length} 项 / 共 {queue.length} 项)</Text>
           </Space>
         }
         extra={
@@ -624,21 +638,44 @@ const PrintQueue = () => {
           </Space>
         }
       >
-        <Space style={{ marginBottom: 16 }}>
+        <Space style={{ marginBottom: 16 }} wrap>
+          <Select
+            value={filterType}
+            style={{ width: 170 }}
+            onChange={(value) => {
+              setFilterType(value);
+              setSelectedRowKeys([]);
+              setSelectedType(null);
+            }}
+            options={[
+              { value: 'all', label: '全部任务类型' },
+              { value: 'qsl_tc', label: '发卡标签' },
+              { value: 'qsl_rc', label: '收卡标签' },
+              { value: 'address_label', label: '地址标签' },
+            ]}
+          />
+          <Button
+            danger
+            icon={<DeleteOutlined />}
+            onClick={handleBatchRemove}
+            disabled={selectedRowKeys.length === 0}
+          >
+            批量移除 ({selectedRowKeys.length})
+          </Button>
           <Button
             type="primary"
             icon={<MergeCellsOutlined />}
             onClick={handleMergeAndPrint}
             disabled={selectedRowKeys.length === 0}
           >
-            合并打印{selectedType === 'qsl_label' ? 'QSL标签' : selectedType === 'address_label' ? '地址标签' : ''} ({selectedRowKeys.length})
+            合并打印{selectedType === 'qsl_tc' ? '发卡标签' : selectedType === 'qsl_rc' ? '收卡标签' : selectedType === 'address_label' ? '地址标签' : ''} ({selectedRowKeys.length})
           </Button>
         </Space>
 
         <Table
           rowSelection={rowSelection}
           columns={columns}
-          dataSource={queue}
+          dataSource={filteredQueue}
           rowKey="id"
           loading={loading}
           pagination={{ pageSize: 20 }}

@@ -10,6 +10,9 @@ export const printApi = {
   // 批量准备打印
   generateBatch: (queueIds) => apiClient.post('/print/generate/batch', { queue_ids: queueIds }),
 
+  // 批量从队列移除
+  batchRemoveFromQueue: (ids) => apiClient.delete('/print/queue/batch', { data: { ids } }),
+
   // 从队列移除
   removeFromQueue: (id) => apiClient.delete(`/print/queue/${id}`),
 

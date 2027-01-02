@@ -40,7 +40,7 @@ const addToPrintQueue = (qslId, layout, logIds, qslMessage = 'PSE') => {
  */
 router.post('/generate', (req, res) => {
   try {
-    const { log_ids, direction, mode = 'multi', qsl_message = 'PSE' } = req.body;
+    const { log_ids, direction, mode = 'multi', qsl_message = 'PSE', enqueue_print = false } = req.body;
 
     if (!log_ids || !Array.isArray(log_ids) || log_ids.length === 0) {
       return res.status(400).json({ success: false, error: 'Invalid log_ids' });
@@ -93,23 +93,88 @@ router.post('/generate', (req, res) => {
       });
     }
 
-    // 自动添加到打印队列
+    // 编号分配与打印入队分离。只有调用方明确要求时才创建打印任务。
     const printQueueItems = [];
-    for (const card of generatedCards) {
-      const layout = direction === 'TC' ? 1 : 2; // TC使用Layout 1, RC使用Layout 2
-      const queueItem = addToPrintQueue(card.qsl_id, layout, card.log_ids, qsl_message);
-      printQueueItems.push(queueItem);
+    if (enqueue_print === true) {
+      for (const card of generatedCards) {
+        const layout = direction === 'TC' ? 1 : 2;
+        printQueueItems.push(addToPrintQueue(card.qsl_id, layout, card.log_ids, qsl_message));
+      }
     }
 
     res.status(201).json({
       success: true,
       data: generatedCards,
       print_queue_items: printQueueItems,
-      message: `Generated ${generatedCards.length} QSL card(s) and added to print queue`
+      message: enqueue_print === true
+        ? `Generated ${generatedCards.length} QSL card(s) and added to print queue`
+        : `Generated ${generatedCards.length} QSL card(s)`
     });
   } catch (error) {
     console.error('Generate QSL error:', error);
     res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/**
+ * 将一条或多条尚未分配该方向编号的日志合并到已有 QSL 卡片。
+ * POST /api/qsl/merge { qsl_id, log_ids, direction? }
+ */
+router.post('/merge', (req, res) => {
+  try {
+    const qslId = String(req.body?.qsl_id || '').trim().toUpperCase();
+    const ids = Array.isArray(req.body?.log_ids)
+      ? [...new Set(req.body.log_ids.map(value => Number(value)).filter(value => Number.isSafeInteger(value) && value !== 0))]
+      : [];
+    const requestedDirection = req.body?.direction;
+    if (!qslId || ids.length === 0) {
+      return res.status(400).json({ success: false, error: 'qsl_id and non-empty log_ids are required' });
+    }
+
+    const card = db.prepare('SELECT * FROM qsl_cards WHERE qsl_id = ?').get(qslId);
+    if (!card) return res.status(404).json({ success: false, error: '目标 QSL 编号不存在' });
+    if (!['RC', 'TC'].includes(card.direction)) {
+      return res.status(400).json({ success: false, error: '目标 QSL 编号方向无效' });
+    }
+    if (requestedDirection && requestedDirection !== card.direction) {
+      return res.status(400).json({ success: false, error: '目标编号方向与所选方向不一致' });
+    }
+
+    const statusField = card.direction === 'TC' ? 'qsl_sent' : 'qsl_rcvd';
+    const mergedIds = [];
+    const skippedIds = [];
+    db.transaction(() => {
+      for (const logId of ids) {
+        const log = db.prepare('SELECT id, qsl_sent, qsl_rcvd FROM logs WHERE id = ?').get(logId);
+        if (!log) throw new Error(`日志 ${logId} 不存在`);
+
+        const existing = db.prepare(`
+          SELECT q.qsl_id FROM qsl_log_link l
+          JOIN qsl_cards q ON q.qsl_id = l.qsl_id
+          WHERE l.log_id = ? AND q.direction = ?
+        `).get(logId, card.direction);
+        if (existing?.qsl_id === qslId) {
+          skippedIds.push(logId);
+          continue;
+        }
+        if (existing) throw new Error(`日志 ${logId} 已关联到其他 ${card.direction} 编号 ${existing.qsl_id}`);
+        if (String(log[statusField] || 'N').toUpperCase() === 'Y') {
+          throw new Error(`日志 ${logId} 的 ${card.direction === 'TC' ? '发卡' : '收卡'} 状态已标记，无法按未分配日志合并`);
+        }
+        db.prepare('INSERT INTO qsl_log_link (qsl_id, log_id) VALUES (?, ?)').run(qslId, logId);
+        db.prepare(`UPDATE logs SET ${statusField} = 'Y', updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(logId);
+        mergedIds.push(logId);
+      }
+    });
+
+    res.json({
+      success: true,
+      data: { qsl_id: qslId, direction: card.direction, merged_count: mergedIds.length, merged_log_ids: mergedIds, skipped_log_ids: skippedIds },
+      message: `Merged ${mergedIds.length} log(s) into ${qslId}`,
+    });
+  } catch (error) {
+    console.error('Merge logs into QSL error:', error);
+    res.status(400).json({ success: false, error: error.message });
   }
 });
 
