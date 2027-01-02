@@ -25,6 +25,36 @@ dayjs.extend(utc);
 const { Title } = Typography;
 const { TextArea } = Input;
 
+// ADIF UTC time accepts HHmm or HHmmss. Four digits always mean hours/minutes.
+const UTC_LOG_TIME_PATTERN = /^\d{4}(?:\d{2})?$/;
+
+const normalizeLogUtcTime = (value) => {
+  const raw = String(value ?? '').trim();
+  return /^\d{4}$/.test(raw) ? `${raw}00` : raw;
+};
+
+const validateLogUtcTime = (_, value) => {
+  if (value == null || String(value).trim() === '') {
+    return Promise.resolve();
+  }
+
+  const raw = String(value).trim();
+  if (!UTC_LOG_TIME_PATTERN.test(raw)) {
+    return Promise.reject(new Error('请输入四位 HHmm 或六位 HHmmss UTC 时间'));
+  }
+
+  const normalized = normalizeLogUtcTime(raw);
+  const hour = Number(normalized.slice(0, 2));
+  const minute = Number(normalized.slice(2, 4));
+  const second = Number(normalized.slice(4, 6));
+
+  if (hour > 23 || minute > 59 || second > 59) {
+    return Promise.reject(new Error('UTC 时间超出范围'));
+  }
+
+  return Promise.resolve();
+};
+
 const LogEditor = () => {
   const navigate = useNavigate();
   const { id } = useParams();
@@ -258,7 +288,7 @@ const LogEditor = () => {
         my_callsign: values.my_callsign || null,
         station_callsign: values.station_callsign.toUpperCase(),
         qso_date: values.qso_date.format('YYYYMMDD'),
-        time_on: /^\d{4}$/.test(String(values.time_on).trim()) ? `${String(values.time_on).trim()}00` : String(values.time_on).trim(),
+        time_on: normalizeLogUtcTime(values.time_on),
         band: values.band,
         band_rx: values.band_rx,
         freq: values.freq,
@@ -417,7 +447,7 @@ const LogEditor = () => {
               <Form.Item
                 label="时间 (UTC):"
                 name="time_on"
-                rules={[{ required: true, message: '请输入时间' }, { pattern: /^\d{4}(?:\d{2})?$/, message: '请输入四位 HHmm 或六位 HHmmss UTC 时间' }, { validator: (_, value) => { if (!value) return Promise.resolve(); const normalized = String(value).trim().length === 4 ? `${String(value).trim()}00` : String(value).trim(); const hour = Number(normalized.slice(0, 2)); const minute = Number(normalized.slice(2, 4)); const second = Number(normalized.slice(4, 6)); return hour <= 23 && minute <= 59 && second <= 59 ? Promise.resolve() : Promise.reject(new Error('UTC 时间超出范围')); } }]
+                rules={[{ required: true, message: '请输入时间' }, { validator: validateLogUtcTime }]}
               >
                 <Input maxLength={6} />
               </Form.Item>
