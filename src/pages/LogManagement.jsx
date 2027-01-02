@@ -59,7 +59,14 @@ const LogManagement = () => {
     direction: 'RC',
     logIds: [],
   });
-  const [mergeModal, setMergeModal] = useState({ open: false, qsl_id: '', direction: 'RC' });
+  const [mergeModal, setMergeModal] = useState({
+    open: false,
+    direction: 'RC',
+    searchText: '',
+    targetQslId: '',
+    results: [],
+    searching: false,
+  });
   const [mergeLoading, setMergeLoading] = useState(false);
   const [genMode, setGenMode] = useState('multi');
 
@@ -287,9 +294,9 @@ const LogManagement = () => {
   };
 
   const handleMergeSelected = async () => {
-    const qslId = mergeModal.qsl_id.trim().toUpperCase();
+    const qslId = mergeModal.targetQslId.trim().toUpperCase();
     if (!qslId) {
-      message.warning('请输入已有 QSL 编号');
+      message.warning('请先搜索并选择目标 QSL 编号');
       return;
     }
     if (selectedRowKeys.length === 0) return;
@@ -297,15 +304,47 @@ const LogManagement = () => {
       setMergeLoading(true);
       const response = await qslApi.mergeLogs({ qsl_id: qslId, log_ids: selectedRowKeys, direction: mergeModal.direction });
       if (response.success) {
-        message.success(`已将 ${response.data?.merged_count ?? selectedRowKeys.length} 条日志合并到 ${qslId}`);
+        const movedCount = response.data?.merged_count ?? selectedRowKeys.length;
+        const skippedCount = response.data?.skipped_log_ids?.length || 0;
+        const removedSources = response.data?.emptied_source_qsl_ids || [];
+        message.success(`已合并 ${movedCount} 条日志到 ${qslId}${skippedCount ? `，跳过 ${skippedCount} 条已在目标编号中的日志` : ''}${removedSources.length ? `，已回收空源编号 ${removedSources.join(', ')}` : ''}`);
         setSelectedRowKeys([]);
-        setMergeModal({ open: false, qsl_id: '', direction: 'RC' });
+        setMergeModal({ open: false, direction: 'RC', searchText: '', targetQslId: '', results: [], searching: false });
         fetchLogs();
       }
     } catch (error) {
       message.error(error.response?.data?.error || error.message || '合并日志失败');
     } finally {
       setMergeLoading(false);
+    }
+  };
+
+  const openMergeModal = () => {
+    setMergeModal({
+      open: true,
+      direction: 'RC',
+      searchText: '',
+      targetQslId: '',
+      results: [],
+      searching: false,
+    });
+  };
+
+  const searchMergeTargets = async () => {
+    const searchText = mergeModal.searchText.trim();
+    if (!searchText) {
+      message.warning('请输入呼号或 QSL 编号进行搜索');
+      return;
+    }
+    setMergeModal((current) => ({ ...current, searching: true, targetQslId: '' }));
+    try {
+      const response = await qslApi.searchForMerge(searchText, mergeModal.direction);
+      const results = response.success ? response.data || [] : [];
+      setMergeModal((current) => ({ ...current, results, searching: false }));
+      if (results.length === 0) message.info('没有找到匹配的已有编号');
+    } catch (error) {
+      setMergeModal((current) => ({ ...current, searching: false, results: [] }));
+      message.error(error.response?.data?.error || error.message || '搜索已有编号失败');
     }
   };
 
@@ -631,21 +670,21 @@ const LogManagement = () => {
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
           <Space wrap>
             <Input
-              placeholder="实时过滤我方呼号..."
+              placeholder="过滤我方呼号（* 为通配符）"
               value={filters.my_callsign}
               onChange={(e) => handleFilterChange('my_callsign', e.target.value)}
               style={{ width: 200 }}
               allowClear
             />
             <Input
-              placeholder="实时过滤对方呼号..."
+              placeholder="过滤对方呼号（* 为通配符）"
               value={filters.callsign}
               onChange={(e) => handleFilterChange('callsign', e.target.value)}
               style={{ width: 200 }}
               allowClear
             />
             <Input
-              placeholder="通过QSL卡号精确查找..."
+              placeholder="按 QSL 卡号筛选（* 为通配符）"
               value={filters.qsl_id}
               onChange={(e) => handleFilterChange('qsl_id', e.target.value)}
               style={{ width: 200 }}
@@ -734,7 +773,7 @@ const LogManagement = () => {
           </Button>
           <Button
             icon={<MergeCellsOutlined />}
-            onClick={() => setMergeModal({ open: true, qsl_id: '', direction: 'RC' })}
+            onClick={openMergeModal}
             disabled={selectedRowKeys.length === 0}
           >
             合并到已有编号
@@ -792,25 +831,64 @@ const LogManagement = () => {
         title="合并日志到已有 QSL 编号"
         open={mergeModal.open}
         confirmLoading={mergeLoading}
-        onCancel={() => setMergeModal({ open: false, qsl_id: '', direction: 'RC' })}
+        onCancel={() => setMergeModal({ open: false, direction: 'RC', searchText: '', targetQslId: '', results: [], searching: false })}
         onOk={handleMergeSelected}
-        okText="合并日志"
+        okText="合并到所选编号"
         cancelText="取消"
+        width={820}
       >
-        <Space direction="vertical" style={{ width: '100%' }}>
-          <div>将选中的 {selectedRowKeys.length} 条未关联日志合并到已有卡片。</div>
-          <Select
-            value={mergeModal.direction}
-            style={{ width: '100%' }}
-            options={[{ value: 'RC', label: '收卡编号（RC）' }, { value: 'TC', label: '发卡编号（TC）' }]}
-            onChange={(direction) => setMergeModal((prev) => ({ ...prev, direction }))}
+        <Space direction="vertical" style={{ width: '100%' }} size="middle">
+          <div>
+            将当前选中的 {selectedRowKeys.length} 条日志合并到目标编号。日志可以来自未分配状态，也可以来自同方向的其他已有编号。
+          </div>
+          <Space style={{ width: '100%' }}>
+            <Select
+              value={mergeModal.direction}
+              style={{ width: 180 }}
+              options={[{ value: 'RC', label: '收卡编号（RC）' }, { value: 'TC', label: '发卡编号（TC）' }]}
+              onChange={(direction) => setMergeModal((current) => ({
+                ...current,
+                direction,
+                targetQslId: '',
+                results: [],
+              }))}
+            />
+            <Input
+              value={mergeModal.searchText}
+              onChange={(event) => setMergeModal((current) => ({ ...current, searchText: event.target.value }))}
+              placeholder="按 QSL 编号或我方/对方呼号搜索，支持 * 通配符"
+              onPressEnter={searchMergeTargets}
+              allowClear
+            />
+            <Button type="primary" onClick={searchMergeTargets} loading={mergeModal.searching}>
+              搜索
+            </Button>
+          </Space>
+          <Table
+            size="small"
+            rowKey="qsl_id"
+            loading={mergeModal.searching}
+            dataSource={mergeModal.results}
+            pagination={{ pageSize: 6, showSizeChanger: false }}
+            rowSelection={{
+              type: 'radio',
+              selectedRowKeys: mergeModal.targetQslId ? [mergeModal.targetQslId] : [],
+              onChange: (keys) => setMergeModal((current) => ({ ...current, targetQslId: keys[0] || '' })),
+            }}
+            columns={[
+              { title: '目标 QSL 编号', dataIndex: 'qsl_id', key: 'qsl_id', width: 190, render: (value) => <Typography.Text code strong>{value}</Typography.Text> },
+              { title: '包含呼号', dataIndex: 'callsigns', key: 'callsigns', render: (callsigns) => (callsigns || []).join(', ') || '(空呼号)' },
+              { title: '日志数', dataIndex: 'log_ids', key: 'log_count', width: 82, render: (ids) => ids?.length || 0 },
+              { title: '状态', dataIndex: 'status', key: 'status', width: 100, render: (status) => status === 'pending' ? '待处理' : status === 'out_stock' ? '已发出' : '已收到' },
+            ]}
+            locale={{ emptyText: '输入呼号或编号后搜索匹配的已有编号' }}
           />
-          <Input
-            value={mergeModal.qsl_id}
-            onChange={(e) => setMergeModal((prev) => ({ ...prev, qsl_id: e.target.value }))}
-            placeholder="输入完整 QSL 编号"
-            onPressEnter={handleMergeSelected}
-          />
+          <div style={{ color: '#888', fontSize: 12 }}>
+            目标编号与来源编号的方向和库存状态需要一致。来源编号中的日志全部移走后，空编号会自动回收。
+          </div>
+          {mergeModal.targetQslId && (
+            <div>当前目标编号：<Typography.Text strong code>{mergeModal.targetQslId}</Typography.Text></div>
+          )}
         </Space>
       </Modal>
 

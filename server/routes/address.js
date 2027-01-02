@@ -1,5 +1,6 @@
 import express from 'express';
 import { addressDb } from '../db/database.js';
+import { toSqlLikePattern } from '../utils/sqlLikePattern.js';
 
 const router = express.Router();
 
@@ -15,8 +16,9 @@ router.get('/', (req, res) => {
     const params = [];
 
     if (search && search.trim()) {
-      query += ' WHERE callsign LIKE ? OR name LIKE ?';
-      params.push(`%${search.trim()}%`, `%${search.trim()}%`);
+      query += ' WHERE UPPER(callsign) LIKE ? ESCAPE CHAR(92) OR UPPER(name) LIKE ? ESCAPE CHAR(92)';
+      const pattern = toSqlLikePattern(search);
+      params.push(pattern, pattern);
     }
 
     query += ' ORDER BY callsign';
@@ -30,7 +32,7 @@ router.get('/', (req, res) => {
     // 获取总数
     let countQuery = 'SELECT COUNT(*) as total FROM addresses';
     if (search && search.trim()) {
-      countQuery += ' WHERE callsign LIKE ? OR name LIKE ?';
+      countQuery += ' WHERE UPPER(callsign) LIKE ? ESCAPE CHAR(92) OR UPPER(name) LIKE ? ESCAPE CHAR(92)';
     }
     const { total } = addressDb.prepare(countQuery).get(...params.slice(0, -2));
 

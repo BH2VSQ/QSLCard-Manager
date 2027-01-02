@@ -13,6 +13,8 @@ import {
   Tabs,
   Tooltip,
   Radio,
+  Descriptions,
+  Divider,
 } from 'antd';
 import {
   SearchOutlined,
@@ -22,6 +24,7 @@ import {
   PrinterOutlined,
 } from '@ant-design/icons';
 import { qslApi, printApi } from '../api';
+import { matchesWildcard } from '../utils/wildcardSearch';
 
 const { Title, Text } = Typography;
 
@@ -32,6 +35,7 @@ const CardManagement = () => {
   const [activeTab, setActiveTab] = useState('all');
   const [selectedCardKeys, setSelectedCardKeys] = useState([]);
   const [batchPrinting, setBatchPrinting] = useState(false);
+  const [detailModal, setDetailModal] = useState({ open: false, loading: false, card: null, logs: [] });
   const [pagination, setPagination] = useState({
     current: 1,
     pageSize: 20,
@@ -186,30 +190,50 @@ const CardManagement = () => {
     }
   };
 
-  const showCardDetails = (record) => {
-    Modal.info({
-      title: `卡片详情 - ${record.qsl_id}`,
-      width: 600,
-      content: (
-        <div>
-          <p><strong>方向：</strong>{record.direction === 'TC' ? '发出' : '收到'}</p>
-          <p><strong>状态：</strong>
-            <Tag color={
-              record.status === 'pending' ? 'orange' :
-              record.status === 'out_stock' ? 'green' : 'blue'
-            }>
-              {record.status === 'pending'
-                ? (record.direction === 'TC' ? '待出库' : '待入库')
-                : record.status === 'out_stock' ? '已发出' : '已收到'}
-            </Tag>
-          </p>
-          <p><strong>创建时间：</strong>{record.created_at}</p>
-          <p><strong>更新时间：</strong>{record.updated_at || '-'}</p>
-          <p><strong>关联日志ID：</strong>{record.log_ids?.join(', ') || '无'}</p>
-        </div>
-      ),
-    });
+  const showCardDetails = async (record) => {
+    setDetailModal({ open: true, loading: true, card: record, logs: [] });
+    try {
+      const response = await qslApi.getDetail(record.qsl_id);
+      if (!response.success) throw new Error('获取卡片关联日志失败');
+      setDetailModal({
+        open: true,
+        loading: false,
+        card: response.data,
+        logs: Array.isArray(response.data?.logs) ? response.data.logs : [],
+      });
+    } catch (error) {
+      message.error(error.response?.data?.error || error.message || '获取卡片详情失败');
+      setDetailModal((current) => ({ ...current, loading: false }));
+    }
   };
+
+  const detailLogGroups = (() => {
+    const groups = new Map();
+    for (const log of detailModal.logs || []) {
+      const callsign = String(log.station_callsign || '').trim().toUpperCase() || '(空呼号)';
+      if (!groups.has(callsign)) groups.set(callsign, []);
+      groups.get(callsign).push(log);
+    }
+    return [...groups.entries()]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([callsign, groupLogs]) => ({
+        callsign,
+        logs: groupLogs.sort((left, right) =>
+          `${left.qso_date || ''}${left.time_on || ''}`.localeCompare(`${right.qso_date || ''}${right.time_on || ''}`)
+        ),
+      }));
+  })();
+
+  const detailLogColumns = [
+    { title: '日志ID', dataIndex: 'id', key: 'id', width: 76 },
+    { title: '我方呼号', dataIndex: 'my_callsign', key: 'my_callsign', width: 110 },
+    { title: '日期', dataIndex: 'qso_date', key: 'qso_date', width: 100 },
+    { title: 'UTC', dataIndex: 'time_on', key: 'time_on', width: 76 },
+    { title: '波段', dataIndex: 'band', key: 'band', width: 72 },
+    { title: '频率', dataIndex: 'freq', key: 'freq', width: 96 },
+    { title: '模式', dataIndex: 'mode', key: 'mode', width: 84 },
+    { title: '备注', dataIndex: 'comment', key: 'comment', ellipsis: true },
+  ];
 
   const columns = [
     {
@@ -324,8 +348,8 @@ const CardManagement = () => {
   // 应用搜索过滤
   const filteredCards = searchText
     ? currentCards.filter(card =>
-        card.qsl_id.toLowerCase().includes(searchText.toLowerCase()) ||
-        card.log_ids?.some(id => id.toString().includes(searchText))
+        matchesWildcard(card.qsl_id, searchText) ||
+        card.log_ids?.some(id => matchesWildcard(id, searchText))
       )
     : currentCards;
 
@@ -376,7 +400,7 @@ const CardManagement = () => {
 
         <Space style={{ marginBottom: 16 }}>
           <Input
-            placeholder="搜索QSL卡号或日志ID"
+            placeholder="搜索QSL卡号或日志ID（* 为通配符）"
             prefix={<SearchOutlined />}
             value={searchText}
             onChange={(e) => setSearchText(e.target.value)}
@@ -419,6 +443,62 @@ const CardManagement = () => {
           scroll={{ x: 1200 }}
         />
       </Card>
+
+      <Modal
+        title={`卡片详情 - ${detailModal.card?.qsl_id || ''}`}
+        open={detailModal.open}
+        onCancel={() => setDetailModal({ open: false, loading: false, card: null, logs: [] })}
+        footer={null}
+        width={1120}
+        destroyOnClose
+      >
+        {detailModal.card && (
+          <Descriptions bordered size="small" column={2} style={{ marginBottom: 16 }}>
+            <Descriptions.Item label="方向">
+              {detailModal.card.direction === 'TC' ? '发出' : '收到'}
+            </Descriptions.Item>
+            <Descriptions.Item label="状态">
+              <Tag color={
+                detailModal.card.status === 'pending' ? 'orange' :
+                detailModal.card.status === 'out_stock' ? 'green' : 'blue'
+              }>
+                {detailModal.card.status === 'pending'
+                  ? (detailModal.card.direction === 'TC' ? '待出库' : '待入库')
+                  : detailModal.card.status === 'out_stock' ? '已发出' : '已收到'}
+              </Tag>
+            </Descriptions.Item>
+            <Descriptions.Item label="创建时间">{detailModal.card.created_at || '-'}</Descriptions.Item>
+            <Descriptions.Item label="更新时间">{detailModal.card.updated_at || '-'}</Descriptions.Item>
+            <Descriptions.Item label="关联日志数">{detailModal.logs.length}</Descriptions.Item>
+            <Descriptions.Item label="QSL 编号">{detailModal.card.qsl_id}</Descriptions.Item>
+          </Descriptions>
+        )}
+
+        <Divider orientation="left">关联日志，按对方呼号分组</Divider>
+        {detailModal.loading ? (
+          <div style={{ padding: 32, textAlign: 'center' }}>正在加载日志信息...</div>
+        ) : detailLogGroups.length === 0 ? (
+          <div style={{ padding: 24, textAlign: 'center', color: '#888' }}>该编号当前没有关联日志</div>
+        ) : (
+          detailLogGroups.map((group) => (
+            <div key={group.callsign} style={{ marginBottom: 18 }}>
+              <div style={{ marginBottom: 8, fontWeight: 600 }}>
+                <Tag color="blue">{group.callsign}</Tag>
+                <Text type="secondary">{group.logs.length} 条日志</Text>
+              </div>
+              <Table
+                size="small"
+                columns={detailLogColumns}
+                dataSource={group.logs}
+                rowKey="id"
+                pagination={false}
+                tableLayout="fixed"
+                scroll={{ x: 820 }}
+              />
+            </div>
+          ))
+        )}
+      </Modal>
 
       {/* 打印标签文字选择（PSE/TNX） */}
       <Modal

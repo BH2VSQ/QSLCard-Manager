@@ -437,12 +437,13 @@ async function generateLayout1HTML(qslId, logs, qslMessage = 'PSE') {
   try {
     // A single QSL number can contain QSOs for multiple stations. Never place
     // different station callsigns on the same physical label.
-    const groups = new Map();
+    const groupedLogs = new Map();
     for (const log of Array.isArray(logs) ? logs : []) {
       const key = String(log.station_callsign || '').trim().toUpperCase() || '(空呼号)';
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(log);
+      if (!groupedLogs.has(key)) groupedLogs.set(key, []);
+      groupedLogs.get(key).push(log);
     }
+    const groups = new Map([...groupedLogs.entries()].sort(([left], [right]) => left.localeCompare(right)));
     if (groups.size === 0) groups.set('(空呼号)', []);
 
     let pagesHTML = '';
@@ -625,11 +626,13 @@ function generateQSORowsHTML(logs) {
     let infoText = '';
     
     if (log.comment) {
-      commentText = `备注: ${escapePrintText(log.comment.toString().substring(0, 25))}`;
+      // Keep the complete comment. The label template wraps it within the
+      // metadata area instead of truncating it to a fixed character count.
+      commentText = escapePrintText(log.comment.toString());
     }
-    
+
     if (log.sat_name) {
-      infoText = `Satellite: via ${escapePrintText(log.sat_name)}`;
+      infoText = `via ${escapePrintText(log.sat_name)}`;
     } else if (log.mode === 'EYEBALL') {
       infoText = `Type: ${escapePrintText(log.submode || '')}`;
     }
@@ -653,8 +656,8 @@ function generateQSORowsHTML(logs) {
         <!-- 下半部分: 备注及卫星信息 - 在对应QSO下方 -->
         <div class="qso-lower">
           <div class="comment-info">
-            ${commentText ? `<span class="comment">${commentText}</span>` : ''}
-            ${infoText ? `<span class="info">${infoText}</span>` : ''}
+            ${commentText ? `<div class="comment">${commentText}</div>` : ''}
+            ${infoText ? `<div class="info">${infoText}</div>` : ''}
           </div>
         </div>
         
@@ -827,7 +830,7 @@ function getLayout1CSS() {
       top: 0;
       left: 0;
       width: 58.33mm;
-      height: 4.17mm; /* 行高的一半 */
+      height: 3.25mm;
       display: flex;
     }
     
@@ -856,45 +859,60 @@ function getLayout1CSS() {
     /* 下半部分: 备注和卫星信息 */
     .qso-lower {
       position: absolute;
-      top: 4.17mm; /* 下半部分 */
-      left: 5.83mm; /* Col 0中心: 70mm/6/2 */
-      width: 52.5mm;
-      height: 4.17mm;
+      top: 3mm;
+      left: 1.2mm;
+      width: 56mm;
+      height: 5.08mm;
       display: flex;
       align-items: center;
+      overflow: hidden;
     }
-    
+
     .comment-info {
-      font-family: 'MapleMono', 'ChineseFont', monospace;
-      font-size: 6pt;
       display: flex;
+      flex-direction: row;
       align-items: center;
       justify-content: flex-start;
-      gap: 1mm;
+      gap: 3mm;
       width: 100%;
       max-width: 100%;
       min-width: 0;
+      height: 100%;
       overflow: hidden;
       white-space: nowrap;
       text-align: left;
+      text-align-last: left;
+      font-family: 'MapleMono', 'ChineseFont', monospace;
+      font-size: 6pt;
+      line-height: normal;
     }
 
     .comment,
     .info {
+      display: inline-block;
+      flex: 0 1 auto;
       min-width: 0;
+      margin: 0;
+      padding: 0;
+      font-size: 6pt;
+      line-height: normal;
+      text-align: left !important;
+      text-align-last: left !important;
+      text-overflow: clip;
       overflow: hidden;
-      text-overflow: ellipsis;
       white-space: nowrap;
+      overflow-wrap: normal;
+      word-break: normal;
     }
 
     .comment {
-      color: #333;
-      flex: 0 1 auto;
+      flex-shrink: 0;
+      color: #222;
     }
 
     .info {
-      color: #666;
-      flex: 1 1 auto;
+      flex-shrink: 1;
+      color: #444;
     }
     
     /* 行分隔线 - 精确位置 */
@@ -1011,7 +1029,8 @@ async function generateLayout2HTML(qslId, logs = []) {
     }
 
     const callsigns = [...new Set((Array.isArray(logs) ? logs : [])
-      .map((log) => String(log.station_callsign || '').trim().toUpperCase() || '(空呼号)'))];
+      .map((log) => String(log.station_callsign || '').trim().toUpperCase() || '(空呼号)'))]
+      .sort((left, right) => left.localeCompare(right));
     if (callsigns.length === 0) callsigns.push('(空呼号)');
     const pages = callsigns.map((callsign, index) => `
       <div class="qsl-page qr-page" ${index > 0 ? 'style="page-break-before: always;"' : ''}>

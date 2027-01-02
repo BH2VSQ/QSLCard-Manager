@@ -15,7 +15,8 @@
     "pm2:restart": "pm2 restart qsl-manager",
     "pm2:delete": "pm2 delete qsl-manager",
     "pm2:logs": "pm2 logs qsl-manager",
-    "pm2:status": "pm2 status"
+    "pm2:status": "pm2 status",
+    "test:search": "node --test test/search-pattern.test.js"
   },
   "keywords": ["qsl", "ham-radio", "amateur-radio", "card-manager"],
   "author": "BH2VSQ",

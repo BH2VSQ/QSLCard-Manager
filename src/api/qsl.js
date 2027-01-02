@@ -24,6 +24,11 @@ export const qslApi = {
     return apiClient.get('/qsl/search', { params });
   },
 
+  // 按 QSL 编号或关联日志中的我方/对方呼号搜索合并目标
+  searchForMerge: (search, direction) => apiClient.get('/qsl/search', {
+    params: { search, direction },
+  }),
+
   // 扫码出入库
   scan: (qslId) => apiClient.post('/qsl/scan', { qsl_id: qslId }),
 

@@ -10,6 +10,7 @@ import {
   Typography,
   Modal,
   Select,
+  Checkbox,
 } from 'antd';
 import {
   DeleteOutlined,
@@ -30,6 +31,12 @@ const PrintQueue = () => {
   const [selectedRowKeys, setSelectedRowKeys] = useState([]);
   const [selectedType, setSelectedType] = useState(null); // 限制同一次批量打印的任务类型
   const [filterType, setFilterType] = useState('all');
+  const [printSelectionModal, setPrintSelectionModal] = useState({
+    open: false,
+    items: [],
+    selectedByQueueId: {},
+  });
+  const [printSelectionLoading, setPrintSelectionLoading] = useState(false);
 
   const getQueueCategory = (item) => {
     if (item.type === 'address_label') return 'address_label';
@@ -41,6 +48,28 @@ const PrintQueue = () => {
     qsl_rc: '收卡标签',
     address_label: '地址标签',
   }[getQueueCategory(item)] || '未知任务');
+
+  const getQueueCallsigns = (item) => [...new Set(
+    (item.logs || []).map((log) => String(log.station_callsign || '').trim().toUpperCase() || '(空呼号)')
+  )].sort((left, right) => left.localeCompare(right));
+
+  const openPrintCallsignSelection = (items) => {
+    const qslItems = items.filter((item) => item.type === 'qsl_label');
+    const selectedByQueueId = Object.fromEntries(
+      qslItems.map((item) => [String(item.id), getQueueCallsigns(item)])
+    );
+    setPrintSelectionModal({ open: true, items: qslItems, selectedByQueueId });
+  };
+
+  const updatePrintCallsignSelection = (queueId, callsigns) => {
+    setPrintSelectionModal((current) => ({
+      ...current,
+      selectedByQueueId: {
+        ...current.selectedByQueueId,
+        [String(queueId)]: callsigns,
+      },
+    }));
+  };
 
   useEffect(() => {
     fetchQueue();
@@ -98,48 +127,28 @@ const PrintQueue = () => {
       return;
     }
 
-    const selectedItems = queue.filter(item => selectedRowKeys.includes(item.id));
+    const selectedItems = queue.filter((item) => selectedRowKeys.includes(item.id));
     const category = selectedItems[0] ? getQueueCategory(selectedItems[0]) : null;
     if (selectedItems.some((item) => getQueueCategory(item) !== category)) {
       message.warning('合并打印时请只选择一种任务类型。批量移除支持跨类型多选。');
       return;
     }
-    const typeDisplayName = category === 'qsl_tc' ? '发卡标签' : category === 'qsl_rc' ? '收卡标签' : '地址标签';
 
+    if (selectedItems.every((item) => item.type === 'qsl_label')) {
+      openPrintCallsignSelection(selectedItems);
+      return;
+    }
+
+    const typeDisplayName = '地址标签';
     Modal.confirm({
       title: `合并打印${typeDisplayName}`,
       content: `确定要将选中的 ${selectedItems.length} 个${typeDisplayName}合并打印吗？`,
       okText: '确定',
       cancelText: '取消',
-      // 不要让 Modal.confirm 等待整个打印过程。打印可能持续数分钟，
-      // 如果 onOk 返回未完成的 Promise，原确认框会一直覆盖后续的结果确认框。
-      // 这里启动独立任务并立即返回，让 Ant Design 先关闭当前确认框。
       onOk: () => {
-        const queueIds = [...selectedRowKeys];
-        void (async () => {
-          try {
-            const response = await fetch('/api/print/html/batch', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify({ queue_ids: queueIds }),
-            });
-
-            if (!response.ok) {
-              throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-            }
-
-            const htmlContent = await response.text();
-            console.log(`Generated batch HTML content length: ${htmlContent.length}`);
-
-            await printHtmlInCurrentPage(htmlContent, { title: `${typeDisplayName}合并打印` });
-            askPrintSuccessAndRemove(queueIds, `${typeDisplayName}合并打印`);
-          } catch (error) {
-            console.error('Merge print error:', error);
-            message.error(`合并打印失败: ${error.message}`);
-          }
-        })();
+        void startBatchPrint(selectedItems, null, `${typeDisplayName}合并打印`).catch((error) => {
+          message.error(`合并打印失败: ${error.message}`);
+        });
       },
     });
   };
@@ -381,28 +390,45 @@ const PrintQueue = () => {
     }
   };
 
-  const askPrintSuccessAndRemove = (queueIds, taskDescription = '打印任务') => {
+  const askPrintSuccessAndRemove = (queueIds, taskDescription = '打印任务', selectedByQueueId = null) => {
     const ids = [...new Set(queueIds.map((id) => Number(id)).filter((id) => Number.isSafeInteger(id) && id > 0))];
     if (ids.length === 0) return;
 
     Modal.confirm({
       title: '确认打印结果',
-      content: `浏览器打印界面已关闭。本次${taskDescription}是否已经全部成功输出？确认后将自动从打印队列移除 ${ids.length} 项任务。未成功或无法确认时，请选择保留任务。`,
+      content: selectedByQueueId
+        ? `浏览器打印界面已关闭。本次${taskDescription}中勾选的呼号是否已经成功输出？确认后只移除已打印的呼号，未勾选的呼号会继续保留在打印队列。未成功或无法确认时，请选择保留任务。`
+        : `浏览器打印界面已关闭。本次${taskDescription}是否已经全部成功输出？确认后将自动从打印队列移除 ${ids.length} 项任务。未成功或无法确认时，请选择保留任务。`,
       okText: '已成功打印，移除任务',
       cancelText: '未成功，保留任务',
       onOk: async () => {
         try {
-          const response = ids.length === 1
-            ? await printApi.removeFromQueue(ids[0])
-            : await printApi.batchRemoveFromQueue(ids);
-          if (!response?.success) {
-            throw new Error(response?.error || '服务器未能移除打印任务');
+          let response;
+          if (selectedByQueueId) {
+            const result = await fetch('/api/print/queue/complete-callsigns', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ selected_callsigns_by_queue: selectedByQueueId }),
+            });
+            response = await result.json();
+            if (!result.ok && response?.success !== true) {
+              throw new Error(response?.error || `${result.status}: ${result.statusText}`);
+            }
+            const removedCount = response.data?.removed_count ?? 0;
+            const updatedCount = response.data?.updated_count ?? 0;
+            message.success(`已确认打印所选呼号：${removedCount} 项任务已完成，${updatedCount} 项任务保留未打印呼号`);
+          } else {
+            response = ids.length === 1
+              ? await printApi.removeFromQueue(ids[0])
+              : await printApi.batchRemoveFromQueue(ids);
+            if (!response?.success) {
+              throw new Error(response?.error || '服务器未能移除打印任务');
+            }
+            const removedCount = ids.length === 1
+              ? 1
+              : (response.data?.removed_count ?? ids.length);
+            message.success(`已自动移除 ${removedCount} 项已打印任务`);
           }
-
-          const removedCount = ids.length === 1
-            ? 1
-            : (response.data?.removed_count ?? ids.length);
-          message.success(`已自动移除 ${removedCount} 项已打印任务`);
           setSelectedRowKeys((current) => current.filter((id) => !ids.includes(Number(id))));
           setSelectedType(null);
           await fetchQueue();
@@ -415,20 +441,97 @@ const PrintQueue = () => {
     });
   };
 
-  const handlePrint = async (queueId) => {
-    try {
-      // 从服务器获取完整的HTML内容。
-      const response = await fetch(`/api/print/html/${queueId}`);
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+  const startSingleQslPrint = async (item, selectedCallsigns) => {
+    const response = await fetch(`/api/print/html/selected/${item.id}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ selected_callsigns: selectedCallsigns }),
+    });
+    if (!response.ok) {
+      let detail = `${response.status}: ${response.statusText}`;
+      try {
+        const errorData = await response.json();
+        detail = errorData.error || detail;
+      } catch (_) {
+        // Keep the HTTP status as the fallback error message.
       }
+      throw new Error(detail);
+    }
+    const htmlContent = await response.text();
+    await printHtmlInCurrentPage(htmlContent, { title: `QSL 标签 ${item.qsl_id}` });
+    askPrintSuccessAndRemove([item.id], `QSL 编号 ${item.qsl_id}`, { [String(item.id)]: selectedCallsigns });
+  };
 
+  const startBatchPrint = async (items, selectedByQueueId = null, taskDescription = '合并打印') => {
+    const queueIds = items.map((item) => item.id);
+    const body = { queue_ids: queueIds };
+    if (selectedByQueueId) body.selected_callsigns_by_queue = selectedByQueueId;
+
+    const response = await fetch('/api/print/html/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) {
+      let detail = `${response.status}: ${response.statusText}`;
+      try {
+        const errorData = await response.json();
+        detail = errorData.error || detail;
+      } catch (_) {
+        // Keep the HTTP status as the fallback error message.
+      }
+      throw new Error(detail);
+    }
+
+    const htmlContent = await response.text();
+    await printHtmlInCurrentPage(htmlContent, { title: taskDescription });
+    askPrintSuccessAndRemove(queueIds, taskDescription, selectedByQueueId);
+  };
+
+  const handleConfirmCallsignPrint = async () => {
+    const selectedItems = printSelectionModal.items.filter((item) =>
+      (printSelectionModal.selectedByQueueId[String(item.id)] || []).length > 0
+    );
+    if (selectedItems.length === 0) {
+      message.warning('请至少为一张卡片选择一个呼号');
+      return;
+    }
+
+    setPrintSelectionLoading(true);
+    try {
+      const selectedByQueueId = Object.fromEntries(
+        selectedItems.map((item) => [String(item.id), printSelectionModal.selectedByQueueId[String(item.id)] || []])
+      );
+      const description = selectedItems.length === 1
+        ? `QSL 编号 ${selectedItems[0].qsl_id} 打印`
+        : `QSL 编号合并打印（${selectedItems.length} 张）`;
+
+      setPrintSelectionModal((current) => ({ ...current, open: false }));
+      if (selectedItems.length === 1) {
+        await startSingleQslPrint(selectedItems[0], selectedByQueueId[String(selectedItems[0].id)]);
+      } else {
+        await startBatchPrint(selectedItems, selectedByQueueId, description);
+      }
+    } catch (error) {
+      console.error('Callsign-selected print error:', error);
+      message.error(`打印失败: ${error.message}`);
+    } finally {
+      setPrintSelectionLoading(false);
+    }
+  };
+
+  const handlePrint = async (record) => {
+    if (record.type === 'qsl_label') {
+      openPrintCallsignSelection([record]);
+      return;
+    }
+
+    try {
+      const response = await fetch(`/api/print/html/${record.id}`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}: ${response.statusText}`);
       const htmlContent = await response.text();
-      console.log(`Generated HTML content length: ${htmlContent.length}`);
-
-      // 等待当前页面中的打印 iframe 完成打印流程。
-      await printHtmlInCurrentPage(htmlContent, { title: `QSL 标签 ${queueId}` });
-      askPrintSuccessAndRemove([queueId], '单个标签');
+      await printHtmlInCurrentPage(htmlContent, { title: `地址标签 ${record.id}` });
+      askPrintSuccessAndRemove([record.id], '地址标签');
     } catch (error) {
       console.error('Print error:', error);
       message.error(`打印失败: ${error.message}`);
@@ -506,12 +609,16 @@ const PrintQueue = () => {
     {
       title: '呼号/姓名',
       key: 'callsign_name',
-      width: 150,
+      width: 240,
       render: (_, record) => {
         if (record.type === 'qsl_label') {
-          // QSL标签：显示发往的呼号（第一条日志的对方呼号）
-          const firstLog = record.logs?.[0];
-          return firstLog?.station_callsign || '-'; // 对方呼号存储在station_callsign字段
+          const callsigns = getQueueCallsigns(record);
+          if (callsigns.length === 0) return '-';
+          return (
+            <Space size={[0, 4]} wrap>
+              {callsigns.map((callsign) => <Tag key={callsign}>{callsign}</Tag>)}
+            </Space>
+          );
         } else if (record.type === 'address_label') {
           // 地址标签：显示收信/发信人姓名
           const addressData = record.sender || record.receiver;
@@ -575,7 +682,7 @@ const PrintQueue = () => {
             type="link"
             size="small"
             icon={<PrinterOutlined />}
-            onClick={() => handlePrint(record.id)}
+            onClick={() => handlePrint(record)}
           >
             打印
           </Button>
@@ -607,6 +714,9 @@ const PrintQueue = () => {
   const filteredQueue = filterType === 'all'
     ? queue
     : queue.filter((item) => getQueueCategory(item) === filterType);
+  const hasSelectedPrintCallsign = printSelectionModal.items.some((item) =>
+    (printSelectionModal.selectedByQueueId[String(item.id)] || []).length > 0
+  );
 
   return (
     <div>
@@ -682,6 +792,48 @@ const PrintQueue = () => {
           scroll={{ x: 1000 }}
         />
       </Card>
+
+      <Modal
+        title="选择本次打印的呼号"
+        open={printSelectionModal.open}
+        onCancel={() => setPrintSelectionModal({ open: false, items: [], selectedByQueueId: {} })}
+        onOk={handleConfirmCallsignPrint}
+        confirmLoading={printSelectionLoading}
+        okButtonProps={{ disabled: !hasSelectedPrintCallsign }}
+        okText="确认打印"
+        cancelText="取消"
+        width={620}
+        destroyOnClose
+      >
+        <Text type="secondary">
+          每个 QSL 编号会按呼号分别生成标签。默认全选，可取消不需要打印的呼号。
+        </Text>
+        <div style={{ marginTop: 16, maxHeight: 460, overflowY: 'auto' }}>
+          {printSelectionModal.items.map((item) => {
+            const callsigns = getQueueCallsigns(item);
+            return (
+              <Card
+                key={item.id}
+                size="small"
+                title={<Space><Text strong>{item.qsl_id}</Text><Tag color={item.layout === 1 ? 'blue' : 'purple'}>{item.layout === 1 ? '发卡' : '收卡'}</Tag></Space>}
+                style={{ marginBottom: 12 }}
+              >
+                {callsigns.length > 0 ? (
+                  <Checkbox.Group
+                    style={{ display: 'flex', flexWrap: 'wrap', gap: '8px 16px' }}
+                    options={callsigns.map((callsign) => ({ label: callsign, value: callsign }))}
+                    value={printSelectionModal.selectedByQueueId[String(item.id)] || []}
+                    onChange={(values) => updatePrintCallsignSelection(item.id, values)}
+                  />
+                ) : (
+                  <Text type="secondary">该编号没有可打印的呼号日志</Text>
+                )}
+              </Card>
+            );
+          })}
+        </div>
+        <Text type="secondary">未勾选任何呼号的卡片会保留在打印队列中。</Text>
+      </Modal>
     </div>
   );
 };

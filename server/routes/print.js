@@ -5,6 +5,14 @@ import { generateQSLPrintHTML, generateAddressPrintHTML, generateAddressBatchPri
 
 const router = express.Router();
 
+const getCallsignKey = (log) => String(log?.station_callsign || '').trim().toUpperCase() || '(空呼号)';
+
+const filterLogsByCallsignSelection = (logs, selectedCallsigns) => {
+  if (!Array.isArray(selectedCallsigns)) return Array.isArray(logs) ? logs : [];
+  const selected = new Set(selectedCallsigns.map((value) => String(value || '').trim().toUpperCase()));
+  return (Array.isArray(logs) ? logs : []).filter((log) => selected.has(getCallsignKey(log)));
+};
+
 /**
  * 添加到打印队列
  * POST /api/print/queue
@@ -224,12 +232,45 @@ router.get('/html/:queue_id', async (req, res) => {
 });
 
 /**
+ * 按呼号选择同一 QSL 编号中的日志后生成打印 HTML。
+ * POST /api/print/html/selected/:queue_id
+ * Body: { selected_callsigns: ['BH2VSQ', 'JA1ABC'] }
+ */
+router.post('/html/selected/:queue_id', async (req, res) => {
+  try {
+    const queueId = Number.parseInt(req.params.queue_id, 10);
+    const item = printQueue.find((queueItem) => queueItem.id === queueId);
+    if (!item) return res.status(404).json({ success: false, error: 'Queue item not found' });
+    if (item.type !== 'qsl_label' || !item.qsl_id) {
+      return res.status(400).json({ success: false, error: '呼号筛选仅适用于 QSL 标签任务' });
+    }
+
+    const selectedCallsigns = req.body?.selected_callsigns;
+    if (!Array.isArray(selectedCallsigns) || selectedCallsigns.length === 0) {
+      return res.status(400).json({ success: false, error: '请至少选择一个呼号' });
+    }
+
+    const selectedLogs = filterLogsByCallsignSelection(item.logs, selectedCallsigns);
+    if (selectedLogs.length === 0) {
+      return res.status(400).json({ success: false, error: '所选呼号没有对应日志' });
+    }
+
+    const htmlContent = await generateQSLPrintHTML(item.qsl_id, selectedLogs, item.layout || 1, item.qsl_message);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(htmlContent);
+  } catch (error) {
+    console.error('Generate selected QSL HTML error:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/**
  * 批量获取打印HTML内容 - 支持同类型标签合并打印
  * POST /api/print/html/batch
  */
 router.post('/html/batch', async (req, res) => {
   try {
-    const { queue_ids } = req.body;
+    const { queue_ids, selected_callsigns_by_queue = {} } = req.body;
 
     if (!queue_ids || !Array.isArray(queue_ids)) {
       return res.status(400).json({ success: false, error: 'Invalid queue_ids' });
@@ -296,9 +337,19 @@ router.post('/html/batch', async (req, res) => {
       
       try {
         if (item.type === 'qsl_label' && item.qsl_id && item.logs) {
-          console.log(`Generating QSL HTML for ${item.qsl_id} (Layout ${item.layout || 1}, ${item.logs.length} logs)`);
-          itemHTML = await generateQSLPrintHTML(item.qsl_id, item.logs, item.layout || 1, item.qsl_message);
-          itemInfo = `QSL-${item.qsl_id} (Layout ${item.layout || 1}, ${item.logs.length} logs)`;
+          const hasCallsignSelection = Object.prototype.hasOwnProperty.call(selected_callsigns_by_queue || {}, String(queueId));
+          const selectedLogs = hasCallsignSelection
+            ? filterLogsByCallsignSelection(item.logs, selected_callsigns_by_queue[String(queueId)])
+            : item.logs;
+
+          if (selectedLogs.length === 0) {
+            console.log(`Skipping QSL queue ${queueId}: no callsigns selected`);
+            continue;
+          }
+
+          console.log(`Generating QSL HTML for ${item.qsl_id} (Layout ${item.layout || 1}, ${selectedLogs.length} logs)`);
+          itemHTML = await generateQSLPrintHTML(item.qsl_id, selectedLogs, item.layout || 1, item.qsl_message);
+          itemInfo = `QSL-${item.qsl_id} (Layout ${item.layout || 1}, ${selectedLogs.length} logs)`;
         }
       } catch (error) {
         console.error(`Error generating HTML for queue ${queueId}:`, error);
@@ -550,6 +601,66 @@ router.delete('/queue/batch', (req, res) => {
     res.json({ success: true, data: { removed_count: removedCount }, message: `Removed ${removedCount} print job(s)` });
   } catch (error) {
     console.error('Batch remove print queue error:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/**
+ * 标记 QSL 打印队列中已成功打印的呼号。
+ * 已打印呼号会从任务中移除，未打印呼号继续保留在同一编号任务中。
+ * POST /api/print/queue/complete-callsigns
+ * Body: { selected_callsigns_by_queue: { "12": ["BH2VSQ"] } }
+ */
+router.post('/queue/complete-callsigns', (req, res) => {
+  try {
+    const selectedByQueue = req.body?.selected_callsigns_by_queue;
+    if (!selectedByQueue || typeof selectedByQueue !== 'object' || Array.isArray(selectedByQueue)) {
+      return res.status(400).json({ success: false, error: 'selected_callsigns_by_queue must be an object' });
+    }
+
+    let removedCount = 0;
+    let updatedCount = 0;
+    const removedIds = [];
+    const updatedIds = [];
+
+    for (const [rawQueueId, rawCallsigns] of Object.entries(selectedByQueue)) {
+      const queueId = Number.parseInt(rawQueueId, 10);
+      if (!Number.isSafeInteger(queueId) || queueId <= 0 || !Array.isArray(rawCallsigns)) continue;
+      const item = printQueue.find((queueItem) => Number(queueItem.id) === queueId);
+      if (!item || item.type !== 'qsl_label') continue;
+
+      const selected = new Set(rawCallsigns.map((value) => String(value || '').trim().toUpperCase()).filter(Boolean));
+      if (selected.size === 0) continue;
+      const logs = Array.isArray(item.logs) ? item.logs : [];
+      const remainingLogs = logs.filter((log) => !selected.has(getCallsignKey(log)));
+      if (remainingLogs.length === logs.length) continue;
+
+      if (remainingLogs.length === 0) {
+        if (removePrintQueueItem(queueId)) {
+          removedCount += 1;
+          removedIds.push(queueId);
+        }
+      } else {
+        item.logs = remainingLogs;
+        item.log_ids = remainingLogs.map((log) => log.id).filter((id) => id !== undefined && id !== null);
+        persistPrintQueueItem(item);
+        updatedCount += 1;
+        updatedIds.push(queueId);
+      }
+    }
+
+    res.json({
+      success: true,
+      data: {
+        removed_count: removedCount,
+        updated_count: updatedCount,
+        removed_ids: removedIds,
+        updated_ids: updatedIds,
+      },
+      message: `Completed callsign print selection: ${removedCount} item(s) removed, ${updatedCount} item(s) retained`,
+    });
+  } catch (error) {
+    console.error('Complete callsign print selection error:', error);
     res.status(500).json({ success: false, error: error.message });
   }
 });

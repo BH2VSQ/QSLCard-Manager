@@ -8,6 +8,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { parseADIF, generateADIF } from '../utils/adifParser.js';
 import { normalizeGrid } from '../utils/grid.js';
+import { toSqlLikePattern } from '../utils/sqlLikePattern.js';
 
 /**
  * 判断是否需要合并日志信息
@@ -155,19 +156,19 @@ router.get('/', (req, res) => {
     // QSL ID 过滤（需要 JOIN）
     if (qsl_id && qsl_id.trim()) {
       needsJoin = true;
-      conditions.push('UPPER(q.qsl_id) LIKE ?');
-      whereParams.push(`${qsl_id.trim().toUpperCase()}%`);
+      conditions.push('UPPER(q.qsl_id) LIKE ? ESCAPE CHAR(92)');
+      whereParams.push(toSqlLikePattern(qsl_id, { defaultMatch: 'prefix' }));
     }
 
     // 其他过滤条件
     if (my_callsign && my_callsign.trim()) {
-      conditions.push('l.my_callsign LIKE ?');
-      whereParams.push(`%${my_callsign.trim()}%`);
+      conditions.push('UPPER(l.my_callsign) LIKE ? ESCAPE CHAR(92)');
+      whereParams.push(toSqlLikePattern(my_callsign));
     }
 
     if (station_callsign && station_callsign.trim()) {
-      conditions.push('l.station_callsign LIKE ?');
-      whereParams.push(`%${station_callsign.trim()}%`);
+      conditions.push('UPPER(l.station_callsign) LIKE ? ESCAPE CHAR(92)');
+      whereParams.push(toSqlLikePattern(station_callsign));
     }
 
     if (mode && mode.trim() && mode !== '全部模式') {

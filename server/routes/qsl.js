@@ -3,6 +3,7 @@ import { db } from '../db/database.js';
 import QSLIDGenerator from '../services/qslGenerator.js';
 import dayjs from 'dayjs';
 import { enqueuePrintQueueItem, printQueue, queueIdCounter } from '../services/printQueueStore.js';
+import { toSqlLikePattern } from '../utils/sqlLikePattern.js';
 
 const router = express.Router();
 
@@ -117,14 +118,14 @@ router.post('/generate', (req, res) => {
 });
 
 /**
- * 将一条或多条尚未分配该方向编号的日志合并到已有 QSL 卡片。
+ * 将未分配日志或其他同方向编号中的日志条目合并到目标 QSL 卡片。
  * POST /api/qsl/merge { qsl_id, log_ids, direction? }
  */
 router.post('/merge', (req, res) => {
   try {
     const qslId = String(req.body?.qsl_id || '').trim().toUpperCase();
     const ids = Array.isArray(req.body?.log_ids)
-      ? [...new Set(req.body.log_ids.map(value => Number(value)).filter(value => Number.isSafeInteger(value) && value !== 0))]
+      ? [...new Set(req.body.log_ids.map(value => Number(value)).filter(value => Number.isSafeInteger(value) && value > 0))]
       : [];
     const requestedDirection = req.body?.direction;
     if (!qslId || ids.length === 0) {
@@ -141,35 +142,88 @@ router.post('/merge', (req, res) => {
     }
 
     const statusField = card.direction === 'TC' ? 'qsl_sent' : 'qsl_rcvd';
+    const dateField = card.direction === 'TC' ? 'qsl_sent_date' : 'qsl_rcvd_date';
     const mergedIds = [];
     const skippedIds = [];
+    const sourceCardIds = new Set();
+    const targetProcessedDate = db.prepare(`
+      SELECT MAX(l.${dateField}) AS processed_date
+      FROM logs l
+      JOIN qsl_log_link link ON link.log_id = l.id
+      WHERE link.qsl_id = ?
+    `).get(qslId)?.processed_date || null;
+
     db.transaction(() => {
       for (const logId of ids) {
-        const log = db.prepare('SELECT id, qsl_sent, qsl_rcvd FROM logs WHERE id = ?').get(logId);
+        const log = db.prepare(`SELECT id, qsl_sent, qsl_rcvd, ${dateField} FROM logs WHERE id = ?`).get(logId);
         if (!log) throw new Error(`日志 ${logId} 不存在`);
 
-        const existing = db.prepare(`
-          SELECT q.qsl_id FROM qsl_log_link l
-          JOIN qsl_cards q ON q.qsl_id = l.qsl_id
-          WHERE l.log_id = ? AND q.direction = ?
-        `).get(logId, card.direction);
-        if (existing?.qsl_id === qslId) {
+        const existingCards = db.prepare(`
+          SELECT q.qsl_id, q.status FROM qsl_log_link link
+          JOIN qsl_cards q ON q.qsl_id = link.qsl_id
+          WHERE link.log_id = ? AND q.direction = ?
+        `).all(logId, card.direction);
+        const existingTarget = existingCards.find((item) => item.qsl_id === qslId);
+        const otherCards = existingCards.filter((item) => item.qsl_id !== qslId);
+
+        if (existingTarget) {
+          if (otherCards.length > 0) {
+            throw new Error(`日志 ${logId} 同时关联目标编号和其他编号，请先检查数据`);
+          }
           skippedIds.push(logId);
           continue;
         }
-        if (existing) throw new Error(`日志 ${logId} 已关联到其他 ${card.direction} 编号 ${existing.qsl_id}`);
-        if (String(log[statusField] || 'N').toUpperCase() === 'Y') {
-          throw new Error(`日志 ${logId} 的 ${card.direction === 'TC' ? '发卡' : '收卡'} 状态已标记，无法按未分配日志合并`);
+        if (otherCards.length > 1) {
+          throw new Error(`日志 ${logId} 同时关联多个${card.direction === 'TC' ? '发卡' : '收卡'}编号，请先检查数据`);
         }
+
+        const sourceCard = otherCards[0];
+        if (sourceCard && (sourceCard.status || 'pending') !== (card.status || 'pending')) {
+          throw new Error(`日志 ${logId} 所属编号 ${sourceCard.qsl_id} 与目标编号状态不同，无法合并`);
+        }
+
+        if (!sourceCard && String(log[statusField] || 'N').toUpperCase() === 'Y') {
+          throw new Error(`日志 ${logId} 的${card.direction === 'TC' ? '发卡' : '收卡'}状态已标记，但没有找到对应编号关联，无法安全合并`);
+        }
+
+        if (sourceCard) {
+          db.prepare('DELETE FROM qsl_log_link WHERE qsl_id = ? AND log_id = ?').run(sourceCard.qsl_id, logId);
+          sourceCardIds.add(sourceCard.qsl_id);
+        }
+
         db.prepare('INSERT INTO qsl_log_link (qsl_id, log_id) VALUES (?, ?)').run(qslId, logId);
-        db.prepare(`UPDATE logs SET ${statusField} = 'Y', updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(logId);
+
+        if (sourceCard || (card.status || 'pending') === 'pending') {
+          db.prepare(`UPDATE logs SET ${statusField} = 'Y', updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(logId);
+        } else {
+          const assignedDate = targetProcessedDate || log[dateField] || dayjs().format('YYYYMMDD');
+          db.prepare(`UPDATE logs SET ${statusField} = 'Y', ${dateField} = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(assignedDate, logId);
+        }
         mergedIds.push(logId);
+      }
+
+      for (const sourceQslId of sourceCardIds) {
+        const remaining = db.prepare('SELECT COUNT(*) AS count FROM qsl_log_link WHERE qsl_id = ?').get(sourceQslId);
+        if (remaining.count === 0) {
+          db.prepare('DELETE FROM qsl_cards WHERE qsl_id = ?').run(sourceQslId);
+        }
+      }
+
+      if (mergedIds.length > 0) {
+        db.prepare('UPDATE qsl_cards SET updated_at = CURRENT_TIMESTAMP WHERE qsl_id = ?').run(qslId);
       }
     });
 
     res.json({
       success: true,
-      data: { qsl_id: qslId, direction: card.direction, merged_count: mergedIds.length, merged_log_ids: mergedIds, skipped_log_ids: skippedIds },
+      data: {
+        qsl_id: qslId,
+        direction: card.direction,
+        merged_count: mergedIds.length,
+        merged_log_ids: mergedIds,
+        skipped_log_ids: skippedIds,
+        emptied_source_qsl_ids: [...sourceCardIds].filter((sourceQslId) => !db.prepare('SELECT 1 FROM qsl_cards WHERE qsl_id = ?').get(sourceQslId)),
+      },
       message: `Merged ${mergedIds.length} log(s) into ${qslId}`,
     });
   } catch (error) {
@@ -222,43 +276,65 @@ router.get('/:qsl_id/logs', (req, res) => {
  */
 router.get('/search', (req, res) => {
   try {
-    const { prefix, status } = req.query;
+    const { prefix, status, search, direction } = req.query;
 
-    let query = 'SELECT * FROM qsl_cards';
+    let query = 'SELECT q.* FROM qsl_cards q';
     const conditions = [];
     const params = [];
 
-    // 前缀搜索
     if (prefix && typeof prefix === 'string' && prefix.trim().length > 0) {
-      conditions.push('UPPER(qsl_id) LIKE ?');
-      params.push(`${prefix.trim().toUpperCase()}%`);
+      conditions.push('UPPER(q.qsl_id) LIKE ? ESCAPE CHAR(92)');
+      params.push(toSqlLikePattern(prefix, { defaultMatch: 'prefix' }));
     }
 
-    // 状态过滤
+    if (search && typeof search === 'string' && search.trim().length > 0) {
+      const pattern = toSqlLikePattern(search, { defaultMatch: 'contains' });
+      conditions.push(`(
+        UPPER(q.qsl_id) LIKE ? ESCAPE CHAR(92)
+        OR EXISTS (
+          SELECT 1 FROM qsl_log_link search_link
+          JOIN logs search_log ON search_log.id = search_link.log_id
+          WHERE search_link.qsl_id = q.qsl_id
+            AND (
+              UPPER(COALESCE(search_log.station_callsign, '')) LIKE ? ESCAPE CHAR(92)
+              OR UPPER(COALESCE(search_log.my_callsign, '')) LIKE ? ESCAPE CHAR(92)
+            )
+        )
+      )`);
+      params.push(pattern, pattern, pattern);
+    }
+
+    if (direction && ['RC', 'TC'].includes(String(direction).toUpperCase())) {
+      conditions.push('q.direction = ?');
+      params.push(String(direction).toUpperCase());
+    }
+
     if (status && typeof status === 'string') {
-      const statusList = status.split(',').map(s => s.trim());
-      const placeholders = statusList.map(() => '?').join(',');
-      conditions.push(`status IN (${placeholders})`);
-      params.push(...statusList);
+      const statusList = status.split(',').map((value) => value.trim()).filter(Boolean);
+      if (statusList.length > 0) {
+        const placeholders = statusList.map(() => '?').join(',');
+        conditions.push(`q.status IN (${placeholders})`);
+        params.push(...statusList);
+      }
     }
 
-    if (conditions.length > 0) {
-      query += ' WHERE ' + conditions.join(' AND ');
-    }
-
-    query += ' ORDER BY created_at DESC';
+    if (conditions.length > 0) query += ` WHERE ${conditions.join(' AND ')}`;
+    query += ' ORDER BY q.created_at DESC, q.qsl_id';
 
     const cards = db.prepare(query).all(...params);
-
-    // 获取每个卡片关联的日志ID
-    const cardsWithLogs = cards.map(card => {
+    const cardsWithLogs = cards.map((card) => {
       const logs = db.prepare(`
-        SELECT log_id FROM qsl_log_link WHERE qsl_id = ?
+        SELECT l.id, l.station_callsign, l.my_callsign
+        FROM logs l
+        JOIN qsl_log_link link ON link.log_id = l.id
+        WHERE link.qsl_id = ?
+        ORDER BY UPPER(COALESCE(l.station_callsign, '')), l.qso_date, l.time_on
       `).all(card.qsl_id);
-      
+
       return {
         ...card,
-        log_ids: logs.map(l => l.log_id)
+        log_ids: logs.map((log) => log.id),
+        callsigns: [...new Set(logs.map((log) => String(log.station_callsign || '').trim().toUpperCase()).filter(Boolean))],
       };
     });
 
