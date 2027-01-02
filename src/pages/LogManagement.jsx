@@ -58,13 +58,16 @@ const LogManagement = () => {
     open: false,
     direction: 'RC',
     logIds: [],
+    year: new Date().getFullYear(),
   });
   const [mergeModal, setMergeModal] = useState({
     open: false,
     direction: 'RC',
     searchText: '',
     targetQslId: '',
+    detectedResults: [],
     results: [],
+    detecting: false,
     searching: false,
   });
   const [mergeLoading, setMergeLoading] = useState(false);
@@ -99,6 +102,12 @@ const LogManagement = () => {
       message.error('获取日志详情失败');
       setDetailModal({ open: false, loading: false, log: null });
     }
+  };
+
+  const extractQsoYear = (qsoDate) => {
+    const match = String(qsoDate || '').match(/^(\d{4})/);
+    const year = match ? Number(match[1]) : NaN;
+    return Number.isInteger(year) && year >= 2000 && year <= 2099 ? year : null;
   };
 
   useEffect(() => {
@@ -309,7 +318,7 @@ const LogManagement = () => {
         const removedSources = response.data?.emptied_source_qsl_ids || [];
         message.success(`已合并 ${movedCount} 条日志到 ${qslId}${skippedCount ? `，跳过 ${skippedCount} 条已在目标编号中的日志` : ''}${removedSources.length ? `，已回收空源编号 ${removedSources.join(', ')}` : ''}`);
         setSelectedRowKeys([]);
-        setMergeModal({ open: false, direction: 'RC', searchText: '', targetQslId: '', results: [], searching: false });
+        setMergeModal({ open: false, direction: 'RC', searchText: '', targetQslId: '', detectedResults: [], results: [], detecting: false, searching: false });
         fetchLogs();
       }
     } catch (error) {
@@ -319,31 +328,81 @@ const LogManagement = () => {
     }
   };
 
+  const detectMergeTargets = async (logIds, direction) => {
+    try {
+      const response = await qslApi.getMergeCandidates(logIds, direction);
+      const detectedResults = response.success ? response.data || [] : [];
+      setMergeModal((current) => {
+        if (!current.open || current.direction !== direction) return current;
+        const nextTarget = current.targetQslId && detectedResults.some((card) => card.qsl_id === current.targetQslId)
+          ? current.targetQslId
+          : detectedResults.length === 1 ? detectedResults[0].qsl_id : '';
+        return { ...current, detectedResults, detecting: false, targetQslId: nextTarget };
+      });
+    } catch (error) {
+      setMergeModal((current) => current.open && current.direction === direction
+        ? { ...current, detectedResults: [], detecting: false }
+        : current);
+      message.error(error.response?.data?.error || error.message || '自动识别已有编号失败');
+    }
+  };
+
   const openMergeModal = () => {
+    const direction = 'RC';
+    const logIds = [...selectedRowKeys];
     setMergeModal({
       open: true,
-      direction: 'RC',
+      direction,
       searchText: '',
       targetQslId: '',
+      detectedResults: [],
       results: [],
+      detecting: true,
       searching: false,
     });
+    detectMergeTargets(logIds, direction);
+  };
+
+  const changeMergeDirection = (direction) => {
+    setMergeModal((current) => ({
+      ...current,
+      direction,
+      searchText: '',
+      targetQslId: '',
+      detectedResults: [],
+      results: [],
+      detecting: true,
+      searching: false,
+    }));
+    detectMergeTargets([...selectedRowKeys], direction);
   };
 
   const searchMergeTargets = async () => {
     const searchText = mergeModal.searchText.trim();
+    const direction = mergeModal.direction;
     if (!searchText) {
       message.warning('请输入呼号或 QSL 编号进行搜索');
       return;
     }
-    setMergeModal((current) => ({ ...current, searching: true, targetQslId: '' }));
+    setMergeModal((current) => ({ ...current, searching: true }));
     try {
-      const response = await qslApi.searchForMerge(searchText, mergeModal.direction);
+      const response = await qslApi.searchForMerge(searchText, direction);
       const results = response.success ? response.data || [] : [];
-      setMergeModal((current) => ({ ...current, results, searching: false }));
+      setMergeModal((current) => {
+        if (!current.open || current.direction !== direction) return current;
+        const availableIds = new Set([...current.detectedResults, ...results].map((card) => card.qsl_id));
+        return {
+          ...current,
+          results,
+          searching: false,
+          targetQslId: current.targetQslId && availableIds.has(current.targetQslId) ? current.targetQslId : '',
+        };
+      });
       if (results.length === 0) message.info('没有找到匹配的已有编号');
     } catch (error) {
-      setMergeModal((current) => ({ ...current, searching: false, results: [] }));
+      setMergeModal((current) => current.open && current.direction === direction
+        ? { ...current, searching: false, results: [] }
+        : current);
       message.error(error.response?.data?.error || error.message || '搜索已有编号失败');
     }
   };
@@ -359,6 +418,7 @@ const LogManagement = () => {
 
       // 检查哪些日志需要处理
       const logsToProcess = [];
+      const selectedQsoYears = new Set();
       let skippedCount = 0;
 
       for (const logId of selectedRowKeys) {
@@ -379,6 +439,8 @@ const LogManagement = () => {
           }
 
           logsToProcess.push(logId);
+          const qsoYear = extractQsoYear(log.qso_date);
+          if (qsoYear) selectedQsoYears.add(qsoYear);
         }
       }
 
@@ -391,7 +453,9 @@ const LogManagement = () => {
 
       // 弹出选项对话框：仅设置多条日志的编号分配方式
       setGenMode('multi');
-      setGenerateModal({ open: true, direction, logIds: logsToProcess });
+      const currentYear = new Date().getFullYear();
+      const defaultYear = selectedQsoYears.size === 1 ? [...selectedQsoYears][0] : currentYear;
+      setGenerateModal({ open: true, direction, logIds: logsToProcess, year: defaultYear });
     } catch (error) {
       setLoading(false);
       message.error('生成卡片失败');
@@ -408,6 +472,7 @@ const LogManagement = () => {
         log_ids: logIds,
         direction,
         mode,
+        year: generateModal.year,
         enqueue_print: false,
       });
 
@@ -661,6 +726,14 @@ const LogManagement = () => {
     onChange: setSelectedRowKeys,
   };
 
+  const detectedQslIds = new Set(mergeModal.detectedResults.map((card) => card.qsl_id));
+  const mergeCandidateRows = [
+    ...mergeModal.detectedResults.map((card) => ({ ...card, autoDetected: true })),
+    ...mergeModal.results
+      .filter((card) => !detectedQslIds.has(card.qsl_id))
+      .map((card) => ({ ...card, autoDetected: false })),
+  ];
+
   return (
     <div>
       <Title level={2}>日志管理</Title>
@@ -670,21 +743,21 @@ const LogManagement = () => {
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
           <Space wrap>
             <Input
-              placeholder="过滤我方呼号（* 为通配符）"
+              placeholder="过滤我方呼号"
               value={filters.my_callsign}
               onChange={(e) => handleFilterChange('my_callsign', e.target.value)}
               style={{ width: 200 }}
               allowClear
             />
             <Input
-              placeholder="过滤对方呼号（* 为通配符）"
+              placeholder="过滤对方呼号"
               value={filters.callsign}
               onChange={(e) => handleFilterChange('callsign', e.target.value)}
               style={{ width: 200 }}
               allowClear
             />
             <Input
-              placeholder="按 QSL 卡号筛选（* 为通配符）"
+              placeholder="按 QSL 卡号筛选"
               value={filters.qsl_id}
               onChange={(e) => handleFilterChange('qsl_id', e.target.value)}
               style={{ width: 200 }}
@@ -831,7 +904,7 @@ const LogManagement = () => {
         title="合并日志到已有 QSL 编号"
         open={mergeModal.open}
         confirmLoading={mergeLoading}
-        onCancel={() => setMergeModal({ open: false, direction: 'RC', searchText: '', targetQslId: '', results: [], searching: false })}
+        onCancel={() => setMergeModal({ open: false, direction: 'RC', searchText: '', targetQslId: '', detectedResults: [], results: [], detecting: false, searching: false })}
         onOk={handleMergeSelected}
         okText="合并到所选编号"
         cancelText="取消"
@@ -846,17 +919,12 @@ const LogManagement = () => {
               value={mergeModal.direction}
               style={{ width: 180 }}
               options={[{ value: 'RC', label: '收卡编号（RC）' }, { value: 'TC', label: '发卡编号（TC）' }]}
-              onChange={(direction) => setMergeModal((current) => ({
-                ...current,
-                direction,
-                targetQslId: '',
-                results: [],
-              }))}
+              onChange={changeMergeDirection}
             />
             <Input
               value={mergeModal.searchText}
               onChange={(event) => setMergeModal((current) => ({ ...current, searchText: event.target.value }))}
-              placeholder="按 QSL 编号或我方/对方呼号搜索，支持 * 通配符"
+              placeholder="按 QSL 编号或我方/对方呼号搜索"
               onPressEnter={searchMergeTargets}
               allowClear
             />
@@ -864,11 +932,18 @@ const LogManagement = () => {
               搜索
             </Button>
           </Space>
+          <div style={{ fontSize: 13 }}>
+            {mergeModal.detecting
+              ? '正在识别所选日志已经关联的编号…'
+              : mergeModal.detectedResults.length > 0
+                ? `自动识别到 ${mergeModal.detectedResults.length} 个已有编号，可直接选择。`
+                : '所选日志中未识别到已有编号，可继续搜索其他目标编号。'}
+          </div>
           <Table
             size="small"
             rowKey="qsl_id"
-            loading={mergeModal.searching}
-            dataSource={mergeModal.results}
+            loading={mergeModal.searching || mergeModal.detecting}
+            dataSource={mergeCandidateRows}
             pagination={{ pageSize: 6, showSizeChanger: false }}
             rowSelection={{
               type: 'radio',
@@ -879,9 +954,12 @@ const LogManagement = () => {
               { title: '目标 QSL 编号', dataIndex: 'qsl_id', key: 'qsl_id', width: 190, render: (value) => <Typography.Text code strong>{value}</Typography.Text> },
               { title: '包含呼号', dataIndex: 'callsigns', key: 'callsigns', render: (callsigns) => (callsigns || []).join(', ') || '(空呼号)' },
               { title: '日志数', dataIndex: 'log_ids', key: 'log_count', width: 82, render: (ids) => ids?.length || 0 },
+              { title: '匹配来源', key: 'match_source', width: 150, render: (_, record) => record.autoDetected
+                ? `自动识别（${record.matched_log_count || 0} 条所选日志）`
+                : '搜索结果' },
               { title: '状态', dataIndex: 'status', key: 'status', width: 100, render: (status) => status === 'pending' ? '待处理' : status === 'out_stock' ? '已发出' : '已收到' },
             ]}
-            locale={{ emptyText: '输入呼号或编号后搜索匹配的已有编号' }}
+            locale={{ emptyText: mergeModal.detecting ? '正在识别已有编号…' : '没有可选编号，请通过上方搜索' }}
           />
           <div style={{ color: '#888', fontSize: 12 }}>
             目标编号与来源编号的方向和库存状态需要一致。来源编号中的日志全部移走后，空编号会自动回收。
@@ -902,6 +980,21 @@ const LogManagement = () => {
         cancelText="取消"
       >
         <Space direction="vertical" style={{ width: '100%' }}>
+          <div style={{ width: '100%' }}>
+            <div style={{ marginBottom: 8 }}>编号年份：</div>
+            <Select
+              style={{ width: '100%' }}
+              value={generateModal.year}
+              onChange={(year) => setGenerateModal((current) => ({ ...current, year }))}
+              options={Array.from(
+                { length: Math.max(1, new Date().getFullYear() - 2000 + 1) },
+                (_, index) => new Date().getFullYear() - index
+              ).map((year) => ({ value: year, label: `${year} 年` }))}
+            />
+            <div style={{ marginTop: 6, color: '#888', fontSize: 12 }}>
+              将使用所选年份的独立序号继续分配，卡号仍保留两位年份前缀。
+            </div>
+          </div>
           {generateModal.logIds.length > 1 && (
             <div>
               <div style={{ marginBottom: 8 }}>生成模式：</div>
@@ -973,6 +1066,12 @@ const LogManagement = () => {
             </Descriptions.Item>
             <Descriptions.Item label="发卡日期">{detailModal.log.qsl_sent_date ? formatDate(detailModal.log.qsl_sent_date) : '-'}</Descriptions.Item>
             <Descriptions.Item label="收卡日期">{detailModal.log.qsl_rcvd_date ? formatDate(detailModal.log.qsl_rcvd_date) : '-'}</Descriptions.Item>
+            <Descriptions.Item label="发卡编号">
+              {(detailModal.log.qsl_cards || []).filter((card) => card.direction === 'TC').map((card) => String(card.qsl_id || '').slice(0, 10)).filter(Boolean).join(', ') || '-'}
+            </Descriptions.Item>
+            <Descriptions.Item label="收卡编号">
+              {(detailModal.log.qsl_cards || []).filter((card) => card.direction === 'RC').map((card) => String(card.qsl_id || '').slice(0, 10)).filter(Boolean).join(', ') || '-'}
+            </Descriptions.Item>
             <Descriptions.Item label="卫星">{detailModal.log.sat_name || '-'}</Descriptions.Item>
             <Descriptions.Item label="传播模式">{detailModal.log.prop_mode || '-'}</Descriptions.Item>
             <Descriptions.Item label="备注" span={2}>{detailModal.log.comment || '-'}</Descriptions.Item>

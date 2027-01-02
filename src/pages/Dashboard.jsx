@@ -164,14 +164,23 @@ const Dashboard = () => {
           renderItem={(item) => (
             <List.Item>
               <List.Item.Meta
-                title={
-                  <span>
-                    {item.direction === 'RC' ? '收到' : '寄出'} {item.station_callsign} 的卡片
-                  </span>
-                }
+                title={(() => {
+                  const callsigns = String(item.station_callsigns || '')
+                    .split(',')
+                    .map((callsign) => callsign.trim().toUpperCase())
+                    .filter(Boolean);
+                  callsigns.sort((left, right) => left.localeCompare(right));
+                  const callsignText = callsigns.length > 0 ? callsigns.join(',') : '未知呼号';
+                  const actionText = item.direction === 'RC' ? '收到' : '寄出';
+                  return <span>{actionText}{callsignText}的卡片，共{item.log_count || 0}条日志</span>;
+                })()}
                 description={
                   <span>
-                    QSL ID: {item.qsl_id} | 日期: {item.qso_date} | 模式: {item.mode} | 状态: {item.status}
+                    QSL ID: {item.qsl_id} | 日期: {item.qso_date || (item.created_at || '').slice(0, 10) || '-'} | 状态: {
+                      item.status === 'pending'
+                        ? (item.direction === 'TC' ? '待出库' : '待入库')
+                        : item.status === 'out_stock' ? '已寄出' : item.status === 'in_stock' ? '已收到' : item.status || '-'
+                    }
                   </span>
                 }
               />

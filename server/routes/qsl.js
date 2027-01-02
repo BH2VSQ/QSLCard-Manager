@@ -37,11 +37,11 @@ const addToPrintQueue = (qslId, layout, logIds, qslMessage = 'PSE') => {
 /**
  * 生成 QSL 卡片（分配卡号）
  * POST /api/qsl/generate
- * Body: { log_ids: [1, 2], direction: 'TC', mode: 'multi' }
+ * Body: { log_ids: [1, 2], direction: 'TC', mode: 'multi', year: 2026 }
  */
 router.post('/generate', (req, res) => {
   try {
-    const { log_ids, direction, mode = 'multi', qsl_message = 'PSE', enqueue_print = false } = req.body;
+    const { log_ids, direction, mode = 'multi', year = new Date().getFullYear(), qsl_message = 'PSE', enqueue_print = false } = req.body;
 
     if (!log_ids || !Array.isArray(log_ids) || log_ids.length === 0) {
       return res.status(400).json({ success: false, error: 'Invalid log_ids' });
@@ -56,7 +56,7 @@ router.post('/generate', (req, res) => {
 
     if (mode === 'single') {
       // 单卡模式：所有日志共用一个卡号
-      const qslId = QSLIDGenerator.generate(direction);
+      const qslId = QSLIDGenerator.generate(direction, year);
       
       // 插入卡片
       db.prepare(`
@@ -76,7 +76,7 @@ router.post('/generate', (req, res) => {
     } else {
       // 多卡模式：每条日志一个卡号
       log_ids.forEach(logId => {
-        const qslId = QSLIDGenerator.generate(direction);
+        const qslId = QSLIDGenerator.generate(direction, year);
         
         // 插入卡片
         db.prepare(`
@@ -229,6 +229,71 @@ router.post('/merge', (req, res) => {
   } catch (error) {
     console.error('Merge logs into QSL error:', error);
     res.status(400).json({ success: false, error: error.message });
+  }
+});
+
+/**
+ * 根据当前选中的日志，自动识别其已关联的同方向 QSL 编号。
+ * POST /api/qsl/merge-candidates { log_ids, direction }
+ */
+router.post('/merge-candidates', (req, res) => {
+  try {
+    const ids = Array.isArray(req.body?.log_ids)
+      ? [...new Set(req.body.log_ids.map((value) => Number(value)).filter((value) => Number.isSafeInteger(value) && value > 0))]
+      : [];
+    const direction = String(req.body?.direction || '').trim().toUpperCase();
+
+    if (ids.length === 0) {
+      return res.status(400).json({ success: false, error: 'log_ids must contain at least one valid log id' });
+    }
+    if (!['RC', 'TC'].includes(direction)) {
+      return res.status(400).json({ success: false, error: 'direction must be RC or TC' });
+    }
+
+    const placeholders = ids.map(() => '?').join(',');
+    const cards = db.prepare(`
+      SELECT
+        q.qsl_id,
+        q.direction,
+        q.status,
+        q.created_at,
+        q.updated_at,
+        COUNT(DISTINCT selected_link.log_id) AS matched_log_count
+      FROM qsl_cards q
+      JOIN qsl_log_link selected_link ON selected_link.qsl_id = q.qsl_id
+      WHERE selected_link.log_id IN (${placeholders})
+        AND q.direction = ?
+      GROUP BY q.qsl_id
+      ORDER BY q.created_at DESC, q.qsl_id
+    `).all(...ids, direction);
+
+    const cardsWithLogs = cards.map((card) => {
+      const logs = db.prepare(`
+        SELECT l.id, l.station_callsign, l.my_callsign
+        FROM logs l
+        JOIN qsl_log_link link ON link.log_id = l.id
+        WHERE link.qsl_id = ?
+        ORDER BY UPPER(COALESCE(l.station_callsign, '')), l.qso_date, l.time_on
+      `).all(card.qsl_id);
+      const matchedLogs = db.prepare(`
+        SELECT log_id
+        FROM qsl_log_link
+        WHERE qsl_id = ? AND log_id IN (${placeholders})
+        ORDER BY log_id
+      `).all(card.qsl_id, ...ids);
+
+      return {
+        ...card,
+        log_ids: logs.map((log) => log.id),
+        callsigns: [...new Set(logs.map((log) => String(log.station_callsign || '').trim().toUpperCase()).filter(Boolean))],
+        matched_log_ids: matchedLogs.map((row) => row.log_id),
+      };
+    });
+
+    res.json({ success: true, data: cardsWithLogs });
+  } catch (error) {
+    console.error('Find merge candidates error:', error);
+    res.status(500).json({ success: false, error: error.message });
   }
 });
 

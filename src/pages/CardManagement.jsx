@@ -229,8 +229,11 @@ const CardManagement = () => {
     { title: '我方呼号', dataIndex: 'my_callsign', key: 'my_callsign', width: 110 },
     { title: '日期', dataIndex: 'qso_date', key: 'qso_date', width: 100 },
     { title: 'UTC', dataIndex: 'time_on', key: 'time_on', width: 76 },
-    { title: '波段', dataIndex: 'band', key: 'band', width: 72 },
-    { title: '频率', dataIndex: 'freq', key: 'freq', width: 96 },
+    { title: 'TX波段', dataIndex: 'band', key: 'band', width: 72 },
+    { title: 'TX频率', dataIndex: 'freq', key: 'freq', width: 96 },
+    { title: 'RX波段', dataIndex: 'band_rx', key: 'band_rx', width: 72, render: (value) => value || '-' },
+    { title: 'RX频率', dataIndex: 'freq_rx', key: 'freq_rx', width: 96, render: (value) => value ?? '-' },
+    { title: '卫星', dataIndex: 'sat_name', key: 'sat_name', width: 100, render: (value) => value || '-' },
     { title: '模式', dataIndex: 'mode', key: 'mode', width: 84 },
     { title: '备注', dataIndex: 'comment', key: 'comment', ellipsis: true },
   ];
@@ -400,7 +403,7 @@ const CardManagement = () => {
 
         <Space style={{ marginBottom: 16 }}>
           <Input
-            placeholder="搜索QSL卡号或日志ID（* 为通配符）"
+            placeholder="搜索QSL卡号或日志ID"
             prefix={<SearchOutlined />}
             value={searchText}
             onChange={(e) => setSearchText(e.target.value)}
@@ -493,7 +496,7 @@ const CardManagement = () => {
                 rowKey="id"
                 pagination={false}
                 tableLayout="fixed"
-                scroll={{ x: 820 }}
+                scroll={{ x: 1080 }}
               />
             </div>
           ))

@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { db } from '../db/database.js';
+import { normalizeQslYear } from '../utils/qslYear.js';
 
 /**
  * QSL ID 生成器
@@ -15,8 +16,8 @@ class QSLIDGenerator {
    * @param {string} direction - 'RC' 或 'TC'
    * @returns {number}
    */
-  static getNextSerial(direction) {
-    const currentYear = new Date().getFullYear().toString().slice(-2);
+  static getNextSerial(direction, year = new Date().getFullYear()) {
+    const { yearCode } = normalizeQslYear(year);
 
     // 现有卡片中的最大序号
     const lastCard = db.prepare(`
@@ -24,7 +25,7 @@ class QSLIDGenerator {
       WHERE direction = ? AND qsl_id LIKE ?
       ORDER BY qsl_id DESC
       LIMIT 1
-    `).get(direction, `${currentYear}%`);
+    `).get(direction, `${yearCode}%`);
 
     let maxSerial = 0;
     if (lastCard) {
@@ -35,7 +36,7 @@ class QSLIDGenerator {
     const counter = db.prepare(`
       SELECT last_serial FROM qsl_serial_counter
       WHERE year = ? AND direction = ?
-    `).get(currentYear, direction);
+    `).get(yearCode, direction);
     const watermark = counter ? (counter.last_serial || 0) : 0;
 
     const nextSerial = Math.max(maxSerial, watermark) + 1;
@@ -44,7 +45,7 @@ class QSLIDGenerator {
     db.prepare(`
       INSERT OR REPLACE INTO qsl_serial_counter (year, direction, last_serial)
       VALUES (?, ?, ?)
-    `).run(currentYear, direction, nextSerial);
+    `).run(yearCode, direction, nextSerial);
 
     return nextSerial;
   }
@@ -54,17 +55,17 @@ class QSLIDGenerator {
    * @param {string} direction - 'RC' 或 'TC'
    * @returns {string}
    */
-  static generate(direction) {
+  static generate(direction, year = new Date().getFullYear()) {
     if (!['RC', 'TC'].includes(direction)) {
       throw new Error('Direction must be "RC" or "TC"');
     }
 
-    const year = new Date().getFullYear().toString().slice(-2);
-    const serial = this.getNextSerial(direction);
+    const { yearCode } = normalizeQslYear(year);
+    const serial = this.getNextSerial(direction, year);
     const serialStr = serial.toString().padStart(6, '0');
     const randomHex = crypto.randomBytes(8).toString('hex').toUpperCase();
 
-    return `${year}${serialStr}${direction}${randomHex}`;
+    return `${yearCode}${serialStr}${direction}${randomHex}`;
   }
 
   /**

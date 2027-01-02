@@ -80,19 +80,21 @@ router.get('/recent-activity', (req, res) => {
       return res.json({ success: true, data: [] });
     }
 
+    // 一张实体卡可能关联多条日志，近期活动按 QSL 编号聚合为一条。
     const activities = db.prepare(`
-      SELECT 
+      SELECT
         q.qsl_id,
         q.direction,
         q.status,
         q.created_at,
-        l.station_callsign,
-        l.qso_date,
-        l.mode
+        GROUP_CONCAT(DISTINCT NULLIF(UPPER(TRIM(l.station_callsign)), '')) AS station_callsigns,
+        COUNT(DISTINCT l.id) AS log_count,
+        MAX(l.qso_date) AS qso_date
       FROM qsl_cards q
       JOIN qsl_log_link ql ON q.qsl_id = ql.qsl_id
       JOIN logs l ON ql.log_id = l.id
-      ORDER BY q.created_at DESC
+      GROUP BY q.qsl_id, q.direction, q.status, q.created_at
+      ORDER BY q.created_at DESC, q.qsl_id DESC
       LIMIT ?
     `).all(limit);
 

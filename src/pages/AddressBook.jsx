@@ -178,7 +178,7 @@ const AddressBook = () => {
       >
         <Space style={{ marginBottom: 16 }}>
           <Input
-            placeholder="搜索呼号或姓名（呼号支持 * 通配符）"
+            placeholder="搜索呼号或姓名"
             value={searchText}
             onChange={(e) => setSearchText(e.target.value)}
             onPressEnter={handleSearch}

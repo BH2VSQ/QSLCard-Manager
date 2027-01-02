@@ -29,6 +29,12 @@ export const qslApi = {
     params: { search, direction },
   }),
 
+  // 自动识别当前选中日志已经关联的同方向 QSL 编号
+  getMergeCandidates: (logIds, direction) => apiClient.post('/qsl/merge-candidates', {
+    log_ids: logIds,
+    direction,
+  }),
+
   // 扫码出入库
   scan: (qslId) => apiClient.post('/qsl/scan', { qsl_id: qslId }),
 
