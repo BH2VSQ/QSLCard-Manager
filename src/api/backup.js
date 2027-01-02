@@ -1,7 +1,7 @@
 import apiClient from './client';
 
 export const backupApi = {
-  exportPack: () => apiClient.get('/backup/export', { responseType: 'blob' }),
+  exportPack: (settings = {}) => apiClient.get('/backup/export', { params: settings, responseType: 'blob' }),
   importPack: (file) => {
     const formData = new FormData();
     formData.append('file', file, file.name);

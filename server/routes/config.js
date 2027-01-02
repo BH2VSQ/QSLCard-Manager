@@ -5,6 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import multer from 'multer';
 import { migrateFromPython } from '../db/python-migration.js';
+import { mergePortableWebSettings, normalizePortableWebSettings } from '../utils/portableSettings.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CONFIG_FILE = path.join(__dirname, '../../config.json');
@@ -321,7 +322,7 @@ export function loadConfig() {
   }
 }
 
-function saveConfig(config) {
+export function saveConfig(config) {
   try {
     const dir = path.dirname(CONFIG_FILE);
     if (!fs.existsSync(dir)) {
@@ -332,6 +333,22 @@ function saveConfig(config) {
     console.error('Save config error:', error);
     throw error;
   }
+}
+
+
+
+// Export only whitelisted settings so secrets and deployment-local paths stay
+// on their original server. Restore merges into the current config to preserve
+// settings introduced by newer deployments.
+export function exportPortableConfig() {
+  return normalizePortableWebSettings(loadConfig());
+}
+
+export function restorePortableConfig(snapshot) {
+  const restored = normalizePortableWebSettings(snapshot);
+  if (Object.keys(restored).length === 0) return {};
+  saveConfig(mergePortableWebSettings(loadConfig(), restored));
+  return restored;
 }
 
 export default router;

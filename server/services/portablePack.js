@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import { db, addressDb } from '../db/database.js';
 import { exportDatabaseFiles, importDatabaseFiles } from '../db/sqljs-adapter.js';
+import { exportPortableConfig, loadConfig, restorePortableConfig, saveConfig } from '../routes/config.js';
+import { normalizePortableWebSettings } from '../utils/portableSettings.js';
 
 export const PACK_FORMAT = 'qsl-manager-pack';
 export const PACK_VERSION = 2;
@@ -89,7 +91,7 @@ function normalizePrintQueueRow(row) {
   };
 }
 
-export function createPortablePack({ sourcePlatform = 'web', data, mobileState = null }) {
+export function createPortablePack({ sourcePlatform = 'web', data, mobileState = null, settings = null }) {
   const normalized = {};
   for (const name of ENTITY_NAMES) {
     const rows = Array.isArray(data?.[name]) ? data[name] : [];
@@ -109,6 +111,7 @@ export function createPortablePack({ sourcePlatform = 'web', data, mobileState =
     scope: sourcePlatform === 'web' ? 'complete' : 'cache',
     manifest: { entities: ENTITY_NAMES, record_counts: recordCounts },
     data: entities,
+    settings: settings && typeof settings === 'object' ? settings : undefined,
     mobile_state: mobileState || undefined,
   };
 }
@@ -311,7 +314,7 @@ function isPendingRecord(entity, row, changes = []) {
   return false;
 }
 
-export function exportPortableData() {
+export function exportPortableData({ theme = null } = {}) {
   const mainRows = {
     logs: db.prepare('SELECT * FROM logs ORDER BY id').all(),
     qsl_cards: db.prepare('SELECT * FROM qsl_cards ORDER BY qsl_id').all(),
@@ -325,7 +328,17 @@ export function exportPortableData() {
     addresses: addressDb.prepare('SELECT * FROM addresses ORDER BY callsign').all(),
     sender_default: addressDb.prepare('SELECT * FROM sender_default ORDER BY id').all(),
   };
-  return createPortablePack({ sourcePlatform: 'web', data: { ...mainRows, ...addressRows } });
+  const webSettings = exportPortableConfig();
+  // Browser theme is local to the exporting browser. Include it only when the
+  // browser explicitly supplies it; server-side mobile exports must not guess.
+  delete webSettings.theme;
+  Object.assign(webSettings, normalizePortableWebSettings({ theme }));
+
+  return createPortablePack({
+    sourcePlatform: 'web',
+    data: { ...mainRows, ...addressRows },
+    settings: { web: webSettings },
+  });
 }
 
 export function importPortableData(decodedPack) {
@@ -335,6 +348,11 @@ export function importPortableData(decodedPack) {
   // Keep a rollback snapshot for both replacement and merge imports because
   // the main and address databases are separate SQLite files.
   const previous = exportDatabaseFiles();
+  const previousConfig = loadConfig();
+  const webSettings = document.settings?.web;
+  const shouldRestoreWebSettings = completeRestore && webSettings && typeof webSettings === 'object' && !Array.isArray(webSettings);
+  let restoredWebSettings = {};
+  let configRestoreAttempted = false;
 
   const pendingChanges = sourceIsMobile && !completeRestore ? (mobileState.pending_changes || []) : [];
   const mainPendingEntities = new Set([...Object.keys(MAIN_COLUMNS), 'qsl_log_link']);
@@ -377,9 +395,17 @@ export function importPortableData(decodedPack) {
   try {
     db.transaction(applyMain);
     addressDb.transaction(applyAddress);
+    if (shouldRestoreWebSettings) {
+      configRestoreAttempted = true;
+      restoredWebSettings = restorePortableConfig(webSettings);
+    }
   } catch (error) {
-    try { importDatabaseFiles(previous.main, previous.address); }
-    catch (rollbackError) { throw new Error(`Restore failed (${error.message}); rollback also failed (${rollbackError.message})`); }
+    try {
+      importDatabaseFiles(previous.main, previous.address);
+      if (configRestoreAttempted) saveConfig(previousConfig);
+    } catch (rollbackError) {
+      throw new Error(`Restore failed (${error.message}); rollback also failed (${rollbackError.message})`);
+    }
     throw error;
   }
   return {
@@ -387,6 +413,8 @@ export function importPortableData(decodedPack) {
     source: document.source.platform,
     counts: Object.fromEntries(ENTITY_NAMES.map(name => [name, data[name].length])),
     pendingChangesApplied: sourceIsMobile && !completeRestore ? (mobileState.pending_changes || []).length : 0,
+    settingsRestored: Object.keys(restoredWebSettings).length > 0,
+    restoredSettings: Object.keys(restoredWebSettings).length > 0 ? { web: restoredWebSettings } : {},
   };
 }
 

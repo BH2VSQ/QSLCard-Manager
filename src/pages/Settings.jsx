@@ -251,7 +251,7 @@ const Settings = () => {
   const handleExportPack = async () => {
     try {
       setExportingPack(true);
-      const blob = await backupApi.exportPack();
+      const blob = await backupApi.exportPack({ theme });
       const url = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
@@ -293,6 +293,10 @@ const Settings = () => {
             setImportingPack(true);
             const response = await backupApi.importPack(file);
             if (response.success) {
+              const restoredTheme = response.restoredSettings?.web?.theme;
+              if (restoredTheme === 'light' || restoredTheme === 'dark') {
+                useThemeStore.getState().setTheme(restoredTheme);
+              }
               message.success('数据库恢复成功，正在刷新页面…');
               setTimeout(() => window.location.reload(), 800);
             } else {

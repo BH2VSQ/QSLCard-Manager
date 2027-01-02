@@ -18,7 +18,7 @@ const upload = multer({
 
 router.get('/export', (req, res) => {
   try {
-    const pack = Buffer.from(JSON.stringify(exportPortableData()), 'utf8');
+    const pack = Buffer.from(JSON.stringify(exportPortableData({ theme: req.query.theme })), 'utf8');
     const date = new Date().toISOString().replace(/[:.]/g, '-');
     res.setHeader('Content-Type', 'application/vnd.qsl-manager.pack+json');
     res.setHeader('Content-Disposition', `attachment; filename="qsl-manager-${date}.pack"`);
