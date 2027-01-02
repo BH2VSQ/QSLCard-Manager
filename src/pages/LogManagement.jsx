@@ -414,6 +414,39 @@ const LogManagement = () => {
     }
   };
 
+  const handleReassignQsl = async (direction) => {
+    if (selectedRowKeys.length === 0) {
+      message.warning('请先选择需要重新分配编号的日志');
+      return;
+    }
+    const action = direction === 'TC' ? '发卡' : '收卡';
+    Modal.confirm({
+      title: `重新分配${action}编号`,
+      content: `将为选中的 ${selectedRowKeys.length} 条日志重新分配当前年份的${action}编号。可识别的旧卡片会保留状态；只有已标记但找不到编号的日志会按“已${action === '发卡' ? '出库' : '入库'}”恢复。`,
+      okText: '重新分配',
+      cancelText: '取消',
+      onOk: async () => {
+        setLoading(true);
+        try {
+          const response = await qslApi.reassign({
+            log_ids: selectedRowKeys,
+            direction,
+            year: new Date().getFullYear(),
+            initial_status: direction === 'TC' ? 'out_stock' : 'in_stock',
+          });
+          const data = response.data || [];
+          message.success(response.message || `已重新分配 ${data.length} 个编号`);
+          setSelectedRowKeys([]);
+          await fetchLogs();
+        } catch (error) {
+          message.error(error.response?.data?.error || error.message || '重新分配编号失败');
+        } finally {
+          setLoading(false);
+        }
+      },
+    });
+  };
+
   const handleGenerateQsl = async (direction) => {
     if (selectedRowKeys.length === 0) {
       message.warning('请先选择要处理的日志');
@@ -845,6 +878,20 @@ const LogManagement = () => {
             style={{ backgroundColor: '#52c41a' }}
           >
             确认发卡 (TC)
+          </Button>
+          <Button
+            icon={<ReloadOutlined />}
+            onClick={() => handleReassignQsl('RC')}
+            disabled={selectedRowKeys.length === 0}
+          >
+            重新分配收卡编号
+          </Button>
+          <Button
+            icon={<ReloadOutlined />}
+            onClick={() => handleReassignQsl('TC')}
+            disabled={selectedRowKeys.length === 0}
+          >
+            重新分配发卡编号
           </Button>
           <Button
             icon={<PrinterOutlined />}

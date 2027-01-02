@@ -21,7 +21,8 @@
     "test:qsl-backfill": "node --test test/qsl-backfill.test.js",
     "test:qsl-query-url": "node --test test/qsl-query-url.test.js",
     "test:portable-settings": "node --test test/portable-settings.test.js",
-    "test:notes-sync-pack": "node --test test/notes-sync-pack-contract.test.js"
+    "test:notes-sync-pack": "node --test test/notes-sync-pack-contract.test.js",
+    "test:qsl-reassign-batch": "node --test test/qsl-reassign-batch-contract.test.js"
   },
   "keywords": [
     "qsl",

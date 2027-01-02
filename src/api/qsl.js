@@ -7,6 +7,12 @@ export const qslApi = {
   // 将多条日志合并到已有 QSL 编号
   mergeLogs: (data) => apiClient.post('/qsl/merge', data),
 
+  // 重新分配 QSL 编号（可传 qsl_id 整卡更换，或传 log_ids 修复孤立状态）
+  reassign: (data) => apiClient.post('/qsl/reassign', data),
+
+  // 批量出库/入库
+  batchProcess: (qslIds) => apiClient.post('/qsl/batch-process', { qsl_ids: qslIds }),
+
   // 获取日志关联的卡片
   getByLog: (logId) => apiClient.get(`/qsl/by-log/${logId}`),
 

@@ -427,6 +427,201 @@ router.get('/search', (req, res) => {
 });
 
 /**
+ * 重新分配一个或多个 QSL 编号。
+ * POST /api/qsl/reassign
+ * Body: { qsl_id?: string, log_ids?: number[], direction: 'TC'|'RC', year?: number, initial_status?: string }
+ * - qsl_id: 将整张卡片更换为全新的编号，保留卡片状态和关联日志。
+ * - log_ids: 修复日志的孤立 QSL 状态，或仅迁移所选日志；原卡片未被选中的日志继续保留原编号。
+ */
+router.post('/reassign', (req, res) => {
+  try {
+    const direction = String(req.body?.direction || '').toUpperCase();
+    if (!['RC', 'TC'].includes(direction)) {
+      return res.status(400).json({ success: false, error: 'direction must be RC or TC' });
+    }
+
+    const requestedQslId = String(req.body?.qsl_id || '').trim().toUpperCase();
+    const requestedLogIds = Array.isArray(req.body?.log_ids)
+      ? [...new Set(req.body.log_ids.map(Number).filter(value => Number.isSafeInteger(value) && value > 0))]
+      : [];
+    const year = Number(req.body?.year || new Date().getFullYear());
+    if (!Number.isInteger(year) || year < 2000 || year > 2099) {
+      return res.status(400).json({ success: false, error: 'year must be between 2000 and 2099' });
+    }
+
+    const requestedStatus = String(req.body?.initial_status || (direction === 'TC' ? 'out_stock' : 'in_stock'));
+    const completedStatus = direction === 'TC' ? 'out_stock' : 'in_stock';
+    if (!['pending', completedStatus].includes(requestedStatus)) {
+      return res.status(400).json({ success: false, error: `initial_status must be pending or ${completedStatus}` });
+    }
+
+    const sourceCard = requestedQslId
+      ? db.prepare('SELECT * FROM qsl_cards WHERE qsl_id = ?').get(requestedQslId)
+      : null;
+    if (sourceCard && sourceCard.direction !== direction) {
+      return res.status(400).json({ success: false, error: '卡片方向与重新分配方向不一致' });
+    }
+
+    let targetLogIds = requestedLogIds;
+    if (sourceCard && targetLogIds.length === 0) {
+      targetLogIds = db.prepare('SELECT log_id FROM qsl_log_link WHERE qsl_id = ? ORDER BY log_id').all(requestedQslId)
+        .map(row => Number(row.log_id));
+    }
+    if (targetLogIds.length === 0) {
+      return res.status(sourceCard ? 400 : 404).json({
+        success: false,
+        error: sourceCard ? '该卡片没有关联日志，无法安全重分配' : '未找到旧卡片，请同时提供有效的 log_ids 以修复孤立状态',
+      });
+    }
+
+    const statusField = direction === 'TC' ? 'qsl_sent' : 'qsl_rcvd';
+    const dateField = direction === 'TC' ? 'qsl_sent_date' : 'qsl_rcvd_date';
+    const now = dayjs().format('YYYY-MM-DD HH:mm:ss');
+    const currentDate = dayjs().format('YYYYMMDD');
+    const groups = new Map();
+
+    for (const logId of targetLogIds) {
+      const log = db.prepare(`SELECT id, station_callsign, ${statusField}, ${dateField} FROM logs WHERE id = ?`).get(logId);
+      if (!log) throw new Error(`日志 ${logId} 不存在`);
+      const links = db.prepare(`
+        SELECT q.qsl_id, q.status, q.direction, q.processed_at, q.created_at
+        FROM qsl_log_link link JOIN qsl_cards q ON q.qsl_id = link.qsl_id
+        WHERE link.log_id = ? AND q.direction = ?
+      `).all(logId, direction);
+      if (links.length > 1) throw new Error(`日志 ${logId} 同时关联多个${direction === 'TC' ? '发卡' : '收卡'}编号，请先清理重复关联`);
+      const linked = links[0] || null;
+      if (requestedQslId && linked && linked.qsl_id !== requestedQslId) {
+        // For a card-level reallocation, do not silently steal logs from another card.
+        if (requestedLogIds.length === 0) throw new Error(`日志 ${logId} 已关联其他编号 ${linked.qsl_id}`);
+      }
+      const orphanCallsign = String(log.station_callsign || '').trim().toUpperCase() || `LOG-${logId}`;
+      const groupKey = linked?.qsl_id || `orphan:${direction}:${orphanCallsign}`;
+      if (!groups.has(groupKey)) {
+        groups.set(groupKey, {
+          source: linked,
+          logIds: [],
+          status: linked ? (linked.status || 'pending') : requestedStatus,
+          processedAt: linked?.processed_at || null,
+        });
+      }
+      groups.get(groupKey).logIds.push(logId);
+    }
+
+    const newCards = [];
+    const oldQslIds = new Set();
+    db.transaction(() => {
+      for (const group of groups.values()) {
+        const status = group.status;
+        if (!['pending', completedStatus].includes(status)) throw new Error(`源卡片状态 ${status} 与方向不匹配`);
+        const newQslId = QSLIDGenerator.generate(direction, year);
+        const processedAt = status === 'pending' ? null : (group.processedAt || now);
+        db.prepare(`
+          INSERT INTO qsl_cards (qsl_id, direction, status, processed_at, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).run(newQslId, direction, status, processedAt, now, now);
+
+        const insertLink = db.prepare('INSERT INTO qsl_log_link (qsl_id, log_id) VALUES (?, ?)');
+        const deleteLink = db.prepare('DELETE FROM qsl_log_link WHERE qsl_id = ? AND log_id = ?');
+        for (const logId of group.logIds) {
+          if (group.source?.qsl_id) {
+            deleteLink.run(group.source.qsl_id, logId);
+            oldQslIds.add(group.source.qsl_id);
+          }
+          insertLink.run(newQslId, logId);
+          if (status === 'pending') {
+            db.prepare(`UPDATE logs SET ${statusField} = 'Y', ${dateField} = NULL, updated_at = ? WHERE id = ?`).run(now, logId);
+          } else {
+            const date = String(processedAt).slice(0, 10).replaceAll('-', '') || currentDate;
+            db.prepare(`UPDATE logs SET ${statusField} = 'Y', ${dateField} = ?, updated_at = ? WHERE id = ?`).run(date, now, logId);
+          }
+        }
+        newCards.push({
+          qsl_id: newQslId,
+          old_qsl_id: group.source?.qsl_id || null,
+          direction,
+          status,
+          processed_at: processedAt,
+          log_ids: group.logIds,
+        });
+      }
+
+      for (const oldQslId of oldQslIds) {
+        const remaining = db.prepare('SELECT COUNT(*) AS count FROM qsl_log_link WHERE qsl_id = ?').get(oldQslId)?.count || 0;
+        if (remaining === 0) db.prepare('DELETE FROM qsl_cards WHERE qsl_id = ?').run(oldQslId);
+        else db.prepare('UPDATE qsl_cards SET updated_at = ? WHERE qsl_id = ?').run(now, oldQslId);
+      }
+    });
+
+    res.json({
+      success: true,
+      data: newCards,
+      old_qsl_ids: [...oldQslIds],
+      message: `已重新分配 ${newCards.length} 个 QSL 编号`,
+    });
+  } catch (error) {
+    console.error('Reassign QSL error:', error);
+    res.status(400).json({ success: false, error: error.message });
+  }
+});
+
+/**
+ * 批量出库/入库。所有卡片必须属于同一方向；已完成的卡片保持原处理时间。
+ * POST /api/qsl/batch-process { qsl_ids: [...] }
+ */
+router.post('/batch-process', (req, res) => {
+  try {
+    const ids = Array.isArray(req.body?.qsl_ids)
+      ? [...new Set(req.body.qsl_ids.map(value => String(value || '').trim().toUpperCase()).filter(Boolean))]
+      : [];
+    if (ids.length === 0) return res.status(400).json({ success: false, error: 'qsl_ids must contain at least one QSL ID' });
+
+    const cards = ids.map(id => db.prepare('SELECT * FROM qsl_cards WHERE qsl_id = ?').get(id));
+    const missing = ids.filter((id, index) => !cards[index]);
+    if (missing.length) return res.status(404).json({ success: false, error: `卡片不存在：${missing.join(', ')}` });
+    const directions = new Set(cards.map(card => card.direction));
+    if (directions.size !== 1 || !['TC', 'RC'].includes(cards[0].direction)) {
+      return res.status(400).json({ success: false, error: '批量出入库只能选择同一方向的卡片' });
+    }
+
+    const direction = cards[0].direction;
+    const status = direction === 'TC' ? 'out_stock' : 'in_stock';
+    const dateField = direction === 'TC' ? 'qsl_sent_date' : 'qsl_rcvd_date';
+    const statusField = direction === 'TC' ? 'qsl_sent' : 'qsl_rcvd';
+    const now = dayjs().format('YYYY-MM-DD HH:mm:ss');
+    const date = dayjs().format('YYYYMMDD');
+    const updated = [];
+    const skipped = [];
+
+    db.transaction(() => {
+      for (const card of cards) {
+        if (card.status === status) {
+          skipped.push(card.qsl_id);
+          continue;
+        }
+        if (card.status !== 'pending') throw new Error(`卡片 ${card.qsl_id} 状态为 ${card.status}，不能直接批量处理`);
+        const logIds = db.prepare('SELECT log_id FROM qsl_log_link WHERE qsl_id = ?').all(card.qsl_id).map(row => Number(row.log_id));
+        if (logIds.length === 0) throw new Error(`卡片 ${card.qsl_id} 没有关联日志，无法出入库`);
+        db.prepare('UPDATE qsl_cards SET status = ?, processed_at = ?, updated_at = ? WHERE qsl_id = ?')
+          .run(status, now, now, card.qsl_id);
+        const placeholders = logIds.map(() => '?').join(',');
+        db.prepare(`UPDATE logs SET ${statusField} = 'Y', ${dateField} = ?, updated_at = ? WHERE id IN (${placeholders})`)
+          .run(date, now, ...logIds);
+        updated.push(card.qsl_id);
+      }
+    });
+
+    res.json({
+      success: true,
+      data: { direction, status, processed_at: now, date, updated_qsl_ids: updated, skipped_qsl_ids: skipped },
+      message: `已${direction === 'TC' ? '出库' : '入库'} ${updated.length} 张卡片${skipped.length ? `，${skipped.length} 张已处理并跳过` : ''}`,
+    });
+  } catch (error) {
+    console.error('Batch process QSL error:', error);
+    res.status(400).json({ success: false, error: error.message });
+  }
+});
+
+/**
  * 扫码出入库（状态更新）
  * POST /api/qsl/scan
  * Body: { qsl_id: '24000001TC...' }

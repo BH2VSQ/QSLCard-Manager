@@ -22,6 +22,7 @@ import {
   ReloadOutlined,
   InfoCircleOutlined,
   PrinterOutlined,
+  CheckCircleOutlined,
 } from '@ant-design/icons';
 import { qslApi, printApi } from '../api';
 import { matchesWildcard } from '../utils/wildcardSearch';
@@ -35,6 +36,7 @@ const CardManagement = () => {
   const [activeTab, setActiveTab] = useState('all');
   const [selectedCardKeys, setSelectedCardKeys] = useState([]);
   const [batchPrinting, setBatchPrinting] = useState(false);
+  const [batchProcessing, setBatchProcessing] = useState(false);
   const [detailModal, setDetailModal] = useState({ open: false, loading: false, card: null, logs: [] });
   const [pagination, setPagination] = useState({
     current: 1,
@@ -159,7 +161,7 @@ const CardManagement = () => {
     }
     const direction = selected[0].direction;
     if (selected.some((card) => card.direction !== direction)) {
-      message.warning('请在同一个待出库或待入库标签页中选择卡片');
+      message.warning('请在同一方向的卡片标签页中选择卡片');
       return;
     }
     let qslMessage = 'PSE';
@@ -188,6 +190,54 @@ const CardManagement = () => {
     } finally {
       setBatchPrinting(false);
     }
+  };
+
+  const handleReassign = async (record) => {
+    try {
+      const response = await qslApi.reassign({ qsl_id: record.qsl_id, direction: record.direction });
+      const newIds = (response.data || []).map((item) => item.qsl_id).filter(Boolean);
+      message.success(`已重新分配编号：${newIds.join('、') || '完成'}`);
+      setDetailModal({ open: false, loading: false, card: null, logs: [] });
+      setSelectedCardKeys([]);
+      await fetchAllCards();
+    } catch (error) {
+      message.error(error.response?.data?.error || error.message || '重新分配编号失败');
+    }
+  };
+
+  const handleBatchInventory = async () => {
+    const selected = allCards.filter((card) => selectedCardKeys.includes(card.qsl_id));
+    if (selected.length === 0) {
+      message.warning('请先选择卡片');
+      return;
+    }
+    const directions = new Set(selected.map((card) => card.direction));
+    if (directions.size !== 1) {
+      message.warning('批量出入库只能选择同一方向的卡片');
+      return;
+    }
+    const direction = selected[0].direction;
+    const action = direction === 'TC' ? '出库' : '入库';
+    Modal.confirm({
+      title: `确认批量${action}`,
+      content: `即将处理 ${selected.length} 张${direction === 'TC' ? '发出' : '收到'}卡片。已完成的卡片会跳过，待处理卡片将统一记录为当前 UTC 时间。`,
+      okText: `确认${action}`,
+      cancelText: '取消',
+      onOk: async () => {
+        setBatchProcessing(true);
+        try {
+          const response = await qslApi.batchProcess(selected.map((card) => card.qsl_id));
+          const data = response.data || {};
+          message.success(response.message || `批量${action}完成：${(data.updated_qsl_ids || []).length} 张`);
+          setSelectedCardKeys([]);
+          await fetchAllCards();
+        } catch (error) {
+          message.error(error.response?.data?.error || error.message || `批量${action}失败`);
+        } finally {
+          setBatchProcessing(false);
+        }
+      },
+    });
   };
 
   const showCardDetails = async (record) => {
@@ -296,7 +346,7 @@ const CardManagement = () => {
     {
       title: '操作',
       key: 'action',
-      width: 250,
+      width: 330,
       fixed: 'right',
       render: (_, record) => (
         <Space size="small">
@@ -320,6 +370,17 @@ const CardManagement = () => {
               打印
             </Button>
           </Tooltip>
+          <Popconfirm
+            title="确定重新分配此卡片的 QSL 编号吗？"
+            description="将生成一个当前年份的新编号，保留关联日志和现有出入库状态。"
+            onConfirm={() => handleReassign(record)}
+            okText="重新分配"
+            cancelText="取消"
+          >
+            <Button type="link" size="small" icon={<ReloadOutlined />}>
+              重分配
+            </Button>
+          </Popconfirm>
           <Popconfirm
             title="确定要解绑此卡片吗？"
             description="解绑后卡片将回到未分配状态，关联的日志不会被删除"
@@ -356,11 +417,20 @@ const CardManagement = () => {
       )
     : currentCards;
 
-  const canBatchPrint = activeTab === 'pending_out' || activeTab === 'pending_in';
-  const rowSelection = canBatchPrint ? {
+  const selectedCardsForBulk = allCards.filter((card) => selectedCardKeys.includes(card.qsl_id));
+  const selectedDirections = new Set(selectedCardsForBulk.map((card) => card.direction));
+  const batchInventorySelectionValid = selectedCardsForBulk.length > 0
+    && selectedDirections.size === 1
+    && selectedCardsForBulk.some((card) => card.status === 'pending')
+    && selectedCardsForBulk.every((card) => card.status === 'pending' || card.status === (card.direction === 'TC' ? 'out_stock' : 'in_stock'));
+  // 待处理卡片和已完成出入库的卡片均可多选加入打印队列。
+  // 当前标签页保持单一方向，避免混合发出/收到布局。
+  const canBatchPrint = ['pending_out', 'pending_in', 'out_stock', 'in_stock'].includes(activeTab);
+  const rowSelection = {
     selectedRowKeys: selectedCardKeys,
     onChange: (keys) => setSelectedCardKeys(keys),
-  } : undefined;
+    preserveSelectedRowKeys: false,
+  };
 
   // 计算各标签的数量（基于所有卡片）
   const tabItems = [
@@ -390,7 +460,7 @@ const CardManagement = () => {
     <div>
       <Title level={2}>卡片管理</Title>
       <Text type="secondary">
-        查看和管理 QSL 卡片，可批量加入打印队列并解绑释放卡号
+        查看和管理 QSL 卡片，支持重新分配编号、批量出入库、打印及解绑
       </Text>
 
       <Card style={{ marginTop: 24 }}>
@@ -428,6 +498,16 @@ const CardManagement = () => {
               加入打印队列 ({selectedCardKeys.length})
             </Button>
           )}
+          <Button
+            type="primary"
+            ghost
+            icon={<CheckCircleOutlined />}
+            onClick={handleBatchInventory}
+            loading={batchProcessing}
+            disabled={!batchInventorySelectionValid}
+          >
+            批量出库 / 入库 ({selectedCardKeys.length})
+          </Button>
         </Space>
 
         <Table
@@ -443,7 +523,7 @@ const CardManagement = () => {
             pageSizeOptions: ['20', '50', '100', '200'],
           }}
           onChange={handleTableChange}
-          scroll={{ x: 1200 }}
+          scroll={{ x: 1280 }}
         />
       </Card>
 
