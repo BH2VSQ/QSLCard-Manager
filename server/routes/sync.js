@@ -127,6 +127,9 @@ function remove(entity, payload) {
   if (!key) throw new Error(`Unsupported delete entity: ${entity}`);
   const target = ADDRESS_ENTITIES.has(entity) ? addressDb : db;
   const recordKey = payload[key] ?? payload.id ?? payload.record_id;
+  if (entity === 'logs') {
+    db.prepare('DELETE FROM qsl_log_link WHERE log_id = ?').run(Number(recordKey));
+  }
   if (entity !== 'qsl_log_link' && payload.deleted_at) {
     const existing = target.prepare(`SELECT updated_at FROM ${entity} WHERE ${key} = ?`).get(recordKey);
     const deletedAt = parseTimestamp(payload.deleted_at);

@@ -140,6 +140,7 @@ router.get('/', (req, res) => {
     const {
       my_callsign,
       station_callsign,
+      my_gridsquare,
       mode,
       band,
       qsl_id,
@@ -169,6 +170,11 @@ router.get('/', (req, res) => {
     if (station_callsign && station_callsign.trim()) {
       conditions.push('UPPER(l.station_callsign) LIKE ? ESCAPE CHAR(92)');
       whereParams.push(toSqlLikePattern(station_callsign));
+    }
+
+    if (my_gridsquare && my_gridsquare.trim()) {
+      conditions.push('UPPER(l.my_gridsquare) LIKE ? ESCAPE CHAR(92)');
+      whereParams.push(toSqlLikePattern(normalizeGrid(my_gridsquare.trim())));
     }
 
     if (mode && mode.trim() && mode !== '全部模式') {
@@ -913,7 +919,17 @@ router.get('/export', (req, res) => {
     }
 
     // 生成 ADIF 内容
-    const adifContent = generateADIF(logs, {
+    const completeLogs = logs.map((log) => {
+      let stored = {};
+      try {
+        stored = log.adif_blob ? JSON.parse(log.adif_blob) : {};
+      } catch (_) {
+        stored = {};
+      }
+      return { ...stored, ...log };
+    });
+
+    const adifContent = generateADIF(completeLogs, {
       programId: 'QSL Manager',
       programVersion: '2.1.0',
       adifVersion: '3.1.0'

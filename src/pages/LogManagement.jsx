@@ -48,6 +48,7 @@ const LogManagement = () => {
   });
   const [filters, setFilters] = useState({
     my_callsign: '',
+    my_gridsquare: '',
     callsign: '',
     mode: '',
     qsl_id: '',
@@ -131,6 +132,7 @@ const LogManagement = () => {
         page: pagination.current,
         limit: pagination.pageSize,
         my_callsign: filters.my_callsign,
+        my_gridsquare: filters.my_gridsquare,
         station_callsign: filters.callsign,
         mode: filters.mode === '全部模式' ? '' : filters.mode,
         qsl_id: filters.qsl_id,
@@ -166,6 +168,7 @@ const LogManagement = () => {
   const handleResetFilters = () => {
     setFilters({
       my_callsign: '',
+      my_gridsquare: '',
       callsign: '',
       mode: '',
       qsl_id: '',
@@ -753,6 +756,13 @@ const LogManagement = () => {
               value={filters.my_callsign}
               onChange={(e) => handleFilterChange('my_callsign', e.target.value)}
               style={{ width: 200 }}
+              allowClear
+            />
+            <Input
+              placeholder="过滤我方网格"
+              value={filters.my_gridsquare}
+              onChange={(e) => handleFilterChange('my_gridsquare', e.target.value)}
+              style={{ width: 160 }}
               allowClear
             />
             <Input

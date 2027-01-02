@@ -240,6 +240,10 @@ function generateRecord(log) {
     record += formatField('STATION_CALLSIGN', log.my_callsign);
   }
   
+  if (log.my_gridsquare) {
+    record += formatField('MY_GRIDSQUARE', log.my_gridsquare);
+  }
+
   if (log.tx_pwr) {
     record += formatField('TX_PWR', log.tx_pwr.toString());
   }
