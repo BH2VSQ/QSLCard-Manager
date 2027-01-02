@@ -39,6 +39,9 @@ router.put('/', (req, res) => {
   try {
     const currentConfig = loadConfig();
     const newConfig = { ...currentConfig, ...req.body };
+    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'qsl_query_base_url')) {
+      newConfig.qsl_query_base_url = String(req.body.qsl_query_base_url ?? '').trim().replace(/\/+$/, '');
+    }
     saveConfig(newConfig);
     
     res.json({ success: true, data: newConfig });
@@ -292,14 +295,15 @@ router.post('/import-python-db', upload.single('database'), async (req, res) => 
 
 // ========== 辅助函数 ==========
 
-function loadConfig() {
+export function loadConfig() {
   const defaultConfig = {
     primary_callsign: '',
     theme: 'light',
     continuous_log: false,
     nfc_port: '',
     nfc_baudrate: 9600,
-    update_repo: 'https://github.com/BH2VSQ/QSLCard-Manager'
+    update_repo: 'https://github.com/BH2VSQ/QSLCard-Manager',
+    qsl_query_base_url: ''
   };
 
   if (!fs.existsSync(CONFIG_FILE)) {

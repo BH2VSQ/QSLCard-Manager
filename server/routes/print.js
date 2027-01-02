@@ -2,6 +2,7 @@ import express from 'express';
 import { db } from '../db/database.js';
 import { printQueue, enqueuePrintQueueItem, removePrintQueueItem, clearPrintQueue, findPrintQueueItemByClientId, persistPrintQueueItem } from '../services/printQueueStore.js';
 import { generateQSLPrintHTML, generateAddressPrintHTML, generateAddressBatchPrintHTML } from '../services/printService.js';
+import { loadConfig } from './config.js';
 
 const router = express.Router();
 
@@ -208,7 +209,7 @@ router.get('/html/:queue_id', async (req, res) => {
         return res.status(400).json({ success: false, error: 'QSL data not found' });
       }
       console.log(`Generating QSL HTML for ${item.qsl_id} with ${item.logs.length} logs, layout ${item.layout}`);
-      htmlContent = await generateQSLPrintHTML(item.qsl_id, item.logs, item.layout || 1, item.qsl_message);
+      htmlContent = await generateQSLPrintHTML(item.qsl_id, item.logs, item.layout || 1, item.qsl_message, loadConfig().qsl_query_base_url || '');
     } else if (item.type === 'address_label') {
       // 地址标签单页打印 - 每次打印一张标签
       const addressData = item.sender || item.receiver;
@@ -255,7 +256,7 @@ router.post('/html/selected/:queue_id', async (req, res) => {
       return res.status(400).json({ success: false, error: '所选呼号没有对应日志' });
     }
 
-    const htmlContent = await generateQSLPrintHTML(item.qsl_id, selectedLogs, item.layout || 1, item.qsl_message);
+    const htmlContent = await generateQSLPrintHTML(item.qsl_id, selectedLogs, item.layout || 1, item.qsl_message, loadConfig().qsl_query_base_url || '');
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.send(htmlContent);
   } catch (error) {
@@ -348,7 +349,7 @@ router.post('/html/batch', async (req, res) => {
           }
 
           console.log(`Generating QSL HTML for ${item.qsl_id} (Layout ${item.layout || 1}, ${selectedLogs.length} logs)`);
-          itemHTML = await generateQSLPrintHTML(item.qsl_id, selectedLogs, item.layout || 1, item.qsl_message);
+          itemHTML = await generateQSLPrintHTML(item.qsl_id, selectedLogs, item.layout || 1, item.qsl_message, loadConfig().qsl_query_base_url || '');
           itemInfo = `QSL-${item.qsl_id} (Layout ${item.layout || 1}, ${selectedLogs.length} logs)`;
         }
       } catch (error) {

@@ -40,6 +40,8 @@ const Settings = () => {
 
   // 自动更新相关状态
   const [updateRepo, setUpdateRepo] = useState('');
+  const [queryBaseUrl, setQueryBaseUrl] = useState('');
+  const [savingQueryBaseUrl, setSavingQueryBaseUrl] = useState(false);
   const [updateInfo, setUpdateInfo] = useState(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [applyingUpdate, setApplyingUpdate] = useState(false);
@@ -61,6 +63,7 @@ const Settings = () => {
       if (configRes.success) {
         setConfig(configRes.data);
         setUpdateRepo(configRes.data.update_repo || '');
+        setQueryBaseUrl(configRes.data.qsl_query_base_url || '');
       } else {
         console.error('Failed to fetch config:', configRes);
       }
@@ -307,6 +310,24 @@ const Settings = () => {
     input.click();
   };
 
+  const handleSaveQueryBaseUrl = async () => {
+    const normalized = queryBaseUrl.trim().replace(/\/+$/, '');
+    try {
+      setSavingQueryBaseUrl(true);
+      const response = await configApi.updateConfig({ qsl_query_base_url: normalized });
+      if (response.success) {
+        const savedValue = response.data.qsl_query_base_url || '';
+        setQueryBaseUrl(savedValue);
+        setConfig((prev) => ({ ...prev, qsl_query_base_url: savedValue }));
+        message.success(savedValue ? 'QSL 查询地址已保存' : '已清空 QSL 查询地址，标签二维码将恢复为编号文本');
+      }
+    } catch (error) {
+      message.error('保存查询地址失败: ' + (error.response?.data?.error || error.message));
+    } finally {
+      setSavingQueryBaseUrl(false);
+    }
+  };
+
   const handleSaveUpdateRepo = async () => {
     try {
       const response = await configApi.updateConfig({ update_repo: updateRepo.trim() });
@@ -452,6 +473,34 @@ const Settings = () => {
           )}
           locale={{ emptyText: '暂无呼号，请添加' }}
         />
+      </Card>
+
+      {/* QSL 查询链接 */}
+      <Card title="QSL 查询地址" style={{ marginBottom: 24 }}>
+        <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+          <div>
+            <Text strong>查询链接主地址</Text>
+            <br />
+            <Text type="secondary">
+              打印标签上的独立二维码将编码为此地址加上 ?q=QSL编号。卡面 QSO 信息页中的二维码仍保留原有 QSL 编号文本。
+            </Text>
+          </div>
+          <Input
+            value={queryBaseUrl}
+            onChange={(event) => setQueryBaseUrl(event.target.value)}
+            onPressEnter={handleSaveQueryBaseUrl}
+            placeholder="例如 https://qsl.example.com"
+            allowClear
+          />
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            留空时，标签二维码继续直接写入 QSL 编号。地址末尾的斜杠会自动处理。
+          </Text>
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <Button type="primary" loading={savingQueryBaseUrl} onClick={handleSaveQueryBaseUrl}>
+              保存查询地址
+            </Button>
+          </div>
+        </Space>
       </Card>
 
       {/* 自动更新 */}

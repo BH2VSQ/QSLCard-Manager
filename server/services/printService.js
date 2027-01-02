@@ -1,5 +1,6 @@
 import QRCode from 'qrcode';
 import { extractGrids } from '../utils/grid.js';
+import { buildQslQueryUrl } from '../utils/qslQueryUrl.js';
 
 /**
  * 生成QSL标签的HTML打印内容 - 完全基于Python main.py的精确布局
@@ -8,14 +9,14 @@ import { extractGrids } from '../utils/grid.js';
  * @param {number} layout - 布局类型（1 或 2）
  * @returns {Promise<string>} - HTML内容
  */
-export const generateQSLPrintHTML = async (qslId, logs, layout, qslMessage = 'PSE') => {
+export const generateQSLPrintHTML = async (qslId, logs, layout, qslMessage = 'PSE', queryBaseUrl = '') => {
   try {
     console.log(`Generating QSL HTML: ${qslId}, layout: ${layout}, logs: ${logs.length}`);
 
     if (layout === 1) {
-      return await generateLayout1HTML(qslId, logs, qslMessage);
+      return await generateLayout1HTML(qslId, logs, qslMessage, queryBaseUrl);
     } else {
-      return await generateLayout2HTML(qslId, logs);
+      return await generateLayout2HTML(qslId, logs, queryBaseUrl);
     }
   } catch (error) {
     console.error('Error generating QSL HTML:', error);
@@ -433,7 +434,7 @@ function getAddressLabelCSS() {
  * 生成Layout 1 HTML - 完全按照Python generate_layout_1实现
  * 70mm x 50mm 标签，6x6网格布局，每页4条QSO数据，最后一页独立QR码
  */
-async function generateLayout1HTML(qslId, logs, qslMessage = 'PSE') {
+async function generateLayout1HTML(qslId, logs, qslMessage = 'PSE', queryBaseUrl = '') {
   try {
     // A single QSL number can contain QSOs for multiple stations. Never place
     // different station callsigns on the same physical label.
@@ -470,7 +471,8 @@ async function generateLayout1HTML(qslId, logs, qslMessage = 'PSE') {
       }
 
       // Keep the standalone QR page adjacent to the QSO pages for this callsign.
-      const finalQrDataUrl = await QRCode.toDataURL(qslId, {
+      const labelQrContent = buildQslQueryUrl(queryBaseUrl, qslId);
+      const finalQrDataUrl = await QRCode.toDataURL(labelQrContent, {
         errorCorrectionLevel: 'H', width: 300, margin: 0,
         color: { dark: '#000000', light: '#FFFFFF' },
       });
@@ -1002,12 +1004,13 @@ function getLayout1CSS() {
  * 生成Layout 2 HTML - 按照Python generate_layout_2实现
  * 仅生成QSL ID二维码页
  */
-async function generateLayout2HTML(qslId, logs = []) {
+async function generateLayout2HTML(qslId, logs = [], queryBaseUrl = '') {
   try {
     // 生成二维码 - 按照Python规格，但使用较小尺寸
     let qrDataUrl;
     try {
-      qrDataUrl = await QRCode.toDataURL(qslId, {
+      const labelQrContent = buildQslQueryUrl(queryBaseUrl, qslId);
+      qrDataUrl = await QRCode.toDataURL(labelQrContent, {
         errorCorrectionLevel: 'H',
         width: 300, // 缩小尺寸对应25mm QR码
         margin: 0,
