@@ -3,6 +3,7 @@
  * 支持基本的 ADIF 格式解析和生成
  */
 import { normalizeGrid } from './grid.js';
+import { normalizeAdifUtcTime } from './utcTime.js';
 
 /**
  * 解析 ADIF 文件
@@ -57,10 +58,10 @@ function parseRecord(recordStr) {
         record.qso_date = fieldValue;
         break;
       case 'time_on':
-        record.time_on = fieldValue;
+        record.time_on = normalizeAdifUtcTime(fieldValue);
         break;
       case 'time_off':
-        record.time_off = fieldValue;
+        record.time_off = normalizeAdifUtcTime(fieldValue);
         break;
       case 'freq':
         record.freq = parseFloat(fieldValue);

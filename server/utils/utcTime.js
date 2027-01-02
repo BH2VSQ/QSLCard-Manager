@@ -19,3 +19,12 @@ export function parseUtcTimestamp(value) {
       : raw;
   return Date.parse(normalized);
 }
+
+/** Normalize ADIF UTC time to HHmmss. Four digits mean HHmm, not mmss. */
+export function normalizeAdifUtcTime(value) {
+  if (value == null) return value;
+  const raw = String(value).trim();
+  if (/^\d{4}$/.test(raw)) return `${raw}00`;
+  if (/^\d{6}$/.test(raw)) return raw;
+  return raw;
+}

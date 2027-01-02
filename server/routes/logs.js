@@ -1,4 +1,5 @@
 import express from 'express';
+import { normalizeAdifUtcTime } from '../utils/utcTime.js';
 import { db } from '../db/database.js';
 import { freqToBand } from '../utils/freqBand.js';
 import dayjs from 'dayjs';
@@ -311,6 +312,7 @@ router.get('/:id', (req, res) => {
 router.post('/', (req, res) => {
   try {
     const logData = req.body;
+    if (logData.time_on != null) logData.time_on = normalizeAdifUtcTime(logData.time_on);
 
     // 自动转换频率到波段
     if (logData.freq && !logData.band) {
@@ -390,6 +392,7 @@ router.put('/:id', (req, res) => {
   try {
     const logData = req.body;
     const logId = req.params.id;
+    if (logData.time_on != null) logData.time_on = normalizeAdifUtcTime(logData.time_on);
 
     // 自动转换频率到波段
     if (logData.freq && !logData.band) {
@@ -609,10 +612,10 @@ function checkDuplicate(logData) {
   if (potentialDups.length === 0) return null;
 
   try {
-    const newTime = dayjs(`2000-01-01 ${logData.time_on.padStart(6, '0')}`, 'YYYY-MM-DD HHmmss');
+    const newTime = dayjs(`2000-01-01 ${normalizeAdifUtcTime(logData.time_on).padStart(6, '0')}`, 'YYYY-MM-DD HHmmss');
     
     for (const dup of potentialDups) {
-      const existingTime = dayjs(`2000-01-01 ${dup.time_on.padStart(6, '0')}`, 'YYYY-MM-DD HHmmss');
+      const existingTime = dayjs(`2000-01-01 ${normalizeAdifUtcTime(dup.time_on).padStart(6, '0')}`, 'YYYY-MM-DD HHmmss');
       const diffMinutes = Math.abs(newTime.diff(existingTime, 'minute'));
       
       if (diffMinutes <= 5) {
@@ -664,12 +667,12 @@ function findAllDuplicates() {
       const currentSet = new Set([logsInGroup[i].id]);
       
       try {
-        const timeI = dayjs(`2000-01-01 ${logsInGroup[i].time_on.padStart(6, '0')}`, 'YYYY-MM-DD HHmmss');
+        const timeI = dayjs(`2000-01-01 ${normalizeAdifUtcTime(logsInGroup[i].time_on).padStart(6, '0')}`, 'YYYY-MM-DD HHmmss');
 
         for (let j = i + 1; j < logsInGroup.length; j++) {
           if (visited.has(j)) continue;
 
-          const timeJ = dayjs(`2000-01-01 ${logsInGroup[j].time_on.padStart(6, '0')}`, 'YYYY-MM-DD HHmmss');
+          const timeJ = dayjs(`2000-01-01 ${normalizeAdifUtcTime(logsInGroup[j].time_on).padStart(6, '0')}`, 'YYYY-MM-DD HHmmss');
           const diffMinutes = Math.abs(timeJ.diff(timeI, 'minute'));
 
           if (diffMinutes <= 5) {

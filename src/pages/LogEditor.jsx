@@ -258,7 +258,7 @@ const LogEditor = () => {
         my_callsign: values.my_callsign || null,
         station_callsign: values.station_callsign.toUpperCase(),
         qso_date: values.qso_date.format('YYYYMMDD'),
-        time_on: values.time_on,
+        time_on: /^\d{4}$/.test(String(values.time_on).trim()) ? `${String(values.time_on).trim()}00` : String(values.time_on).trim(),
         band: values.band,
         band_rx: values.band_rx,
         freq: values.freq,
@@ -373,7 +373,6 @@ const LogEditor = () => {
               <Form.Item
                 label="我方呼号:"
                 name="my_callsign"
-                tooltip="从系统设置中保存的呼号自动填入，可手动选择"
               >
                 <Select
                   placeholder="选择我方呼号"
@@ -418,9 +417,9 @@ const LogEditor = () => {
               <Form.Item
                 label="时间 (UTC):"
                 name="time_on"
-                rules={[{ required: true, message: '请输入时间' }]}
+                rules={[{ required: true, message: '请输入时间' }, { pattern: /^\d{4}(?:\d{2})?$/, message: '请输入四位 HHmm 或六位 HHmmss UTC 时间' }, { validator: (_, value) => { if (!value) return Promise.resolve(); const normalized = String(value).trim().length === 4 ? `${String(value).trim()}00` : String(value).trim(); const hour = Number(normalized.slice(0, 2)); const minute = Number(normalized.slice(2, 4)); const second = Number(normalized.slice(4, 6)); return hour <= 23 && minute <= 59 && second <= 59 ? Promise.resolve() : Promise.reject(new Error('UTC 时间超出范围')); } }]
               >
-                <Input placeholder="HHMMSS" maxLength={6} />
+                <Input maxLength={6} />
               </Form.Item>
             </Col>
           </Row>
